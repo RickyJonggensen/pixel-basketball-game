@@ -72,6 +72,38 @@ export class Game {
       b: this.captureViews('b'),
     };
     this.previousBallView = this.captureBallView();
+
+    // Hook dev untuk pengukuran/simulasi gerak jalan otomatis (perintah prompt).
+    (this as unknown as { simulateWalkTest?: (team: TeamId, direction: number, seconds: number) => { startX: number; endX: number; elapsed: number; speed: number } }).simulateWalkTest = (team: TeamId, direction: number, seconds: number) => {
+      this.resetPositions();
+      const ragdoll = this.ragdolls[team];
+      const startX = ragdoll.torso.getPosition().x;
+      const startTime = this.elapsed;
+      const targetTime = startTime + seconds;
+
+      while (this.elapsed < targetTime) {
+        const input: ControllerInput = {
+          direction,
+          jumpPressed: false,
+          armHeld: false,
+          armReleased: false,
+        };
+        this.controllers[team].update(CONFIG.physics.fixedDt, input, { x: 16, y: 5 });
+        this.ball.update(CONFIG.physics.fixedDt);
+        this.physics.step();
+        this.elapsed += CONFIG.physics.fixedDt;
+      }
+
+      const endX = ragdoll.torso.getPosition().x;
+      const actualElapsed = this.elapsed - startTime;
+      const distance = Math.abs(endX - startX);
+      return {
+        startX,
+        endX,
+        elapsed: actualElapsed,
+        speed: distance / actualElapsed,
+      };
+    };
   }
 
   start(): void {

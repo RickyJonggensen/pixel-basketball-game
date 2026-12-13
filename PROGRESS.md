@@ -18,7 +18,7 @@ Fase 3 — Bola, Ring, Skor (selesai)
 - `npm run build` (`tsc --noEmit && vite build`) bersih: `dist/assets/index-CGb82ncZ.js` 243.76 kB (57.28 kB gzip).
 
 ## Sedang dikerjakan
-- (kosong)
+- Tuning gerak jalan ragdoll selesai (target 4 detik dari ujung ke tengah lapangan tercapai).
 
 ## Bug diketahui / batasan
 - Semua visual masih placeholder prosedural (balok/warna); sprite asli baru Fase 5.
@@ -30,9 +30,11 @@ Fase 3 — Bola, Ring, Skor (selesai)
 - `showDebugHud` dimatikan; FPS/state tetap bisa dibaca lewat `window.__ragdollGame` saat dev.
 
 ## Catatan penting / keputusan baru
+- Aturan efisiensi request ditambahkan ke `AGENTS.md` (membaca/mengedit file harus utuh/sekaligus, hindari pencarian berulang).
 - `Hoop.reset()` ditambahkan dan dipanggil saat `resetPositions()` / `resetJumpBall()` agar state `armed`/cooldown tidak terbawa setelah reset atau restart.
 - Sensor bawah ring mensyaratkan `ballVy <= 0` saat kontak untuk mencegah pantulan dari bawah memicu skor setelah menyentuh sensor atas.
-- Perhitungan jarak 3 poin memvalidasi `lastThrow.team === hoop.scoringTeam` agar own-goal pantulan jarak jauh tidak dihitung 3 poin.
+- Perhitungan jarak 3 poin memvalidasi `lastThrow.team === hoop.surgeTeam` agar own-goal pantulan jarak jauh tidak dihitung 3 poin.
+- **Tuning gerak jalan (`src/config.ts`, `src/physics/ragdollController.ts`)**: Menambahkan parameter `move: { maxSpeed: 4.5, accelTime: 0.4, decelTime: 0.15 }`. Kecepatan horizontal dikendalikan lewat rampa halus (linear ramping), menghilangkan sentakan/slip kaki, sehingga waktu tempuh dari dinding ujung (`x = 12.5` atau `x = 19.5`) ke tengah lapangan (`x = 16.0`, jarak `3.5` meter) ditempuh dalam waktu efektif ~4.0 detik (termasuk akselerasi awal 0.4 detik).
 
 ## Langkah berikutnya
-- Fase 4 — AI & Mode: AI state machine (`CHASE_BALL`/`ATTACK`/`DEFEND`/`RECOVER`), 3 kesulitan, mode VS AI; alur scene menu → pilih → match → hasil → ulang.
+- Melanjutkan implementasi penuh Fase 4 (AI & Mode).

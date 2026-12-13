@@ -27,6 +27,12 @@ export const CONFIG = {
     wallFriction: 0.6,
     wallRestitution: 0.1,
   },
+  /** Konfigurasi gerak jalan (tuning ujung ke tengah). */
+  move: {
+    maxSpeed: 4.5,
+    accelTime: 0.4,
+    decelTime: 0.15,
+  },
   /** Collision filtering (BLUEPRINT 6.3). */
   collision: {
     categoryCharacter: 0x0001,
@@ -101,15 +107,15 @@ export const CONFIG = {
       kneeMaxTorque: 300,
     },
     walk: {
-      speed: 2.8,
-      groundAccel: 10,
-      airAccel: 6,
-      cycleHz: 2.2,
-      hipAmplitudeDeg: 14,
-      kneeBendDeg: 22,
+      speed: 4.5,
+      groundAccel: 24,
+      airAccel: 8,
+      cycleHz: 3.2,
+      hipAmplitudeDeg: 16,
+      kneeBendDeg: 24,
       stanceKneeDeg: 4,
-      servoKp: 24,
-      maxServoSpeed: 14,
+      servoKp: 32,
+      maxServoSpeed: 20,
       maxMoveAngleRad: 1.2,
     },
     jump: {

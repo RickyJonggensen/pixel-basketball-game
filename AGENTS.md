@@ -3,6 +3,11 @@
 Game basket 2D ragdoll ("Ragdoll Hoops"): Vite + TypeScript + Canvas 2D + planck.js.
 Status repo: **Fase 3 selesai** — Fase 1–3 sudah ada; lihat `PROGRESS.md` untuk status terbaru.
 
+# Efisiensi Request (Wajib)
+- Baca file target secara utuh dalam satu kali pemanggilan read jika ukurannya di bawah 500 baris (jangan dicicil per 50-100 baris).
+- Gabungkan semua perubahan kode pada satu file ke dalam SATU kali pemanggilan edit atau write, jangan dicicil baris demi baris.
+- Jangan jalankan pencarian file berulang jika nama file sudah disebutkan pengguna.
+
 ## Wajib dibaca lebih dulu
 Di awal setiap sesi, wajib baca `BLUEPRINT.md` lalu `PROGRESS.md`.
 Kerjakan hanya satu fase per sesi sesuai `BLUEPRINT.md`.

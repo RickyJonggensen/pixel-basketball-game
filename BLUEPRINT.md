@@ -398,6 +398,7 @@ dan catat penyebab & solusinya di PROGRESS.md.
 | 2026-12-13 | Bola non-collide dengan karakter saat dipegang dan 0.2 s setelah dilepas | cegah jitter dan bola menabrak lengan pelempar |
 | 2026-12-13 | 2 poin normal; 3 poin jika origin lempar ≥ 7.5 m dari ring | aturan jarak jauh sederhana sesuai BLUEPRINT 7.2 |
 | 2026-12-13 | Golden Basket: skor berikutnya langsung menang | aturan seri blueprint, tanpa timer tambahan |
+| 2026-12-13 | Tuning gerak jalan ragdoll | Menambahkan `CONFIG.move` (`maxSpeed: 4.5`, `accelTime: 0.4`, `decelTime: 0.15`) dengan rampa kecepatan horizontal halus di `ragdollController` untuk mencapai target 4 detik dari ujung ke tengah lapangan. |
 
 (Agent: tambahkan baris baru setiap membuat keputusan penting.)
 

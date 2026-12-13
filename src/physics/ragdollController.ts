@@ -101,15 +101,43 @@ export class RagdollController {
     this.jumpBuffer = 0;
     this.holding = false;
     this.heldTime = 0;
+    this.currentSpeed = 0;
     this.facing = this.initialFacing;
     this.setArmMotorsEnabled(false);
   }
+
+  private currentSpeed = 0;
 
   update(dt: number, input: ControllerInput, target: AimTarget): void {
     if (input.direction !== 0) this.facing = Math.sign(input.direction);
 
     const grounded = this.ragdoll.isGrounded();
     const jump = CONFIG.ragdoll.jump;
+    const moveCfg = CONFIG.move;
+
+    // Rampa kecepatan horizontal: akselerasi singkat di awal, lalu konstan di maxSpeed,
+    // perlambatan singkat saat tombol dilepas.
+    if (input.direction !== 0) {
+      const targetSpeed = input.direction * moveCfg.maxSpeed;
+      const rate = moveCfg.maxSpeed / moveCfg.accelTime;
+      if (this.currentSpeed * input.direction < targetSpeed * input.direction) {
+        this.currentSpeed += input.direction * rate * dt;
+        if (this.currentSpeed * input.direction > targetSpeed * input.direction) {
+          this.currentSpeed = targetSpeed;
+        }
+      } else {
+        this.currentSpeed = targetSpeed;
+      }
+    } else {
+      const rate = moveCfg.maxSpeed / moveCfg.decelTime;
+      if (Math.abs(this.currentSpeed) > 0.01) {
+        const sign = Math.sign(this.currentSpeed);
+        this.currentSpeed -= sign * rate * dt;
+        if (Math.sign(this.currentSpeed) !== sign) this.currentSpeed = 0;
+      } else {
+        this.currentSpeed = 0;
+      }
+    }
 
     this.timeSinceGrounded = grounded ? 0 : this.timeSinceGrounded + dt;
     if (input.jumpPressed) this.jumpBuffer = jump.bufferTime;
@@ -122,21 +150,21 @@ export class RagdollController {
       this.timeSinceGrounded = 999;
     }
 
-    this.driveTorso(dt, input.direction, grounded);
+    this.driveTorso(dt, grounded);
     this.applyTorsoPid();
     this.applyLegServos(dt, input.direction, grounded);
     this.applyHeadPid();
     this.updateArms(dt, input, target);
   }
 
-  private driveTorso(dt: number, direction: number, grounded: boolean): void {
+  private driveTorso(dt: number, grounded: boolean): void {
     const T = CONFIG.ragdoll.walk;
     const torso = this.ragdoll.torso;
 
     if (Math.abs(normalizeAngle(torso.getAngle())) > T.maxMoveAngleRad) return;
 
     const acceleration = (grounded ? T.groundAccel : T.airAccel) * dt;
-    const target = direction * T.speed;
+    const target = this.currentSpeed;
 
     // Torso dan kedua kaki didorong bersama agar tidak terjadi torsi pitching
     // besar antara torso dan kaki yang tertinggal (penyebab jatuh saat jalan).
