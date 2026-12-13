@@ -385,6 +385,9 @@ dan catat penyebab & solusinya di PROGRESS.md.
 | (awal) | Resolusi 960x540, fixed timestep 60 Hz | konsisten pixel art & fisika stabil |
 | (awal) | 1 sprite per bagian tubuh di MVP | sederhanakan; variasi pose = polish |
 | (awal) | Skor lewat 2 sensor berurutan | cegah skor curang dari bawah |
+| 2026-12-13 | Pakai paket npm `planck` (1.5.x), bukan `planck-js` | `planck-js` deprecated; API sama |
+| 2026-12-13 | Debug draw custom (polygon/circle), tanpa testbed | planck core tidak mengekspor DebugDraw; hindari peer dep stage-js |
+| 2026-12-13 | Interpolasi render hanya untuk body dinamis | statis tidak bergerak; cukup untuk kebutuhan Fase 1 |
 
 (Agent: tambahkan baris baru setiap membuat keputusan penting.)
 
