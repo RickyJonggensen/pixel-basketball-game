@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Game basket 2D ragdoll ("Ragdoll Hoops"): Vite + TypeScript + Canvas 2D + planck.js.
-Status repo: **sebelum Fase 1** — belum ada `package.json`/`src/`; yang ada baru dokumen spesifikasi.
+Status repo: **Fase 3 selesai** — Fase 1–3 sudah ada; lihat `PROGRESS.md` untuk status terbaru.
 
 ## Wajib dibaca lebih dulu
 Di awal setiap sesi, wajib baca `BLUEPRINT.md` lalu `PROGRESS.md`.

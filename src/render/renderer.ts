@@ -1,5 +1,8 @@
 import { Body, Circle, Polygon, World } from 'planck';
 import { CONFIG } from '../config';
+import { Hoop } from '../physics/hoop';
+import { RagdollPartName } from '../physics/ragdoll';
+import { HudData, drawHud } from './ui';
 
 export interface BodyView {
   x: number;
@@ -8,14 +11,27 @@ export interface BodyView {
 }
 
 export interface RagdollRenderPart {
+  name: RagdollPartName;
   body: Body;
   color: string;
   view: BodyView;
 }
 
-export interface DebugInfo {
-  torsoAngleRad: number;
-  grounded: boolean;
+export interface PlayerRender {
+  parts: readonly RagdollRenderPart[];
+  /** 0..1 power charge saat memegang bola. */
+  charge: number;
+  facing: number;
+}
+
+export interface RenderState {
+  world: World;
+  players: readonly PlayerRender[];
+  ballView: BodyView;
+  hoops: readonly Hoop[];
+  hud: HudData;
+  showSensors: boolean;
+  time: number;
 }
 
 interface ScreenPoint {
@@ -24,8 +40,8 @@ interface ScreenPoint {
 }
 
 /**
- * Renderer Canvas 2D: background, grid debug, batas lapangan, bagian ragdoll,
- * dan HUD kontrol/FPS. Resolusi internal tetap 960x540 (letterbox via CSS).
+ * Renderer Canvas 2D: background, papan/ring, ragdoll, bola, jaring, HUD.
+ * Resolusi internal tetap 960x540 (letterbox via CSS), tanpa smoothing.
  */
 export class Renderer {
   private readonly ctx: CanvasRenderingContext2D;
@@ -49,12 +65,7 @@ export class Renderer {
     this.fitToWindow();
   }
 
-  render(
-    world: World,
-    parts: readonly RagdollRenderPart[],
-    fps: number,
-    debug: DebugInfo,
-  ): void {
+  render(state: RenderState): void {
     const ctx = this.ctx;
 
     ctx.fillStyle = CONFIG.render.background;
@@ -66,17 +77,38 @@ export class Renderer {
     ctx.lineWidth = CONFIG.render.lineWidth;
     ctx.lineJoin = 'round';
 
-    const ragdollBodies = new Set<Body>();
-    for (const part of parts) ragdollBodies.add(part.body);
+    const dynamicBodies = new Set<Body>();
+    for (const player of state.players) {
+      for (const part of player.parts) dynamicBodies.add(part.body);
+    }
 
-    for (let body = world.getBodyList(); body; body = body.getNext()) {
-      if (ragdollBodies.has(body)) continue;
+    // Static bodies selain hoop (yang digambar manual di bawah).
+    for (let body = state.world.getBodyList(); body; body = body.getNext()) {
+      if (dynamicBodies.has(body)) continue;
+      const userData = body.getUserData() as { kind?: string } | undefined;
+      if (userData?.kind === 'hoop' || userData?.kind === 'sensor' || userData?.kind === 'ball') {
+        continue;
+      }
       this.drawBody(body);
     }
 
-    for (const part of parts) this.drawPart(part);
+    if (state.showSensors) {
+      for (const hoop of state.hoops) this.drawSensors(hoop);
+    }
 
-    this.drawHud(fps, debug);
+    for (const hoop of state.hoops) this.drawHoopBack(hoop);
+
+    for (const player of state.players) {
+      for (const part of player.parts) this.drawPart(part, player.facing);
+    }
+
+    this.drawBall(state.ballView);
+
+    for (const hoop of state.hoops) this.drawNet(hoop, state.time);
+
+    for (const player of state.players) this.drawCharge(player);
+
+    drawHud(ctx, state.hud);
   }
 
   private fitToWindow(): void {
@@ -131,14 +163,23 @@ export class Renderer {
     });
   }
 
-  private drawPart(part: RagdollRenderPart): void {
+  private drawPart(part: RagdollRenderPart, facing: number): void {
     const { view } = part;
     const cos = Math.cos(view.angle);
     const sin = Math.sin(view.angle);
 
-    this.drawShape(part.body, part.color, CONFIG.ragdoll.palette.stroke, (x, y) =>
-      this.toScreen(view.x + cos * x - sin * y, view.y + sin * x + cos * y),
-    );
+    const project = (x: number, y: number): ScreenPoint =>
+      this.toScreen(view.x + cos * x - sin * y, view.y + sin * x + cos * y);
+
+    this.drawShape(part.body, part.color, CONFIG.teams.a.palette.stroke, project);
+
+    // Penanda arah hadap kecil di kepala (placeholder sampai sprite Fase 5).
+    if (part.name === 'head') {
+      const ctx = this.ctx;
+      const eye = project(facing * 0.22, 0.06);
+      ctx.fillStyle = CONFIG.teams.a.palette.stroke;
+      ctx.fillRect(eye.x - 2, eye.y - 2, 4, 4);
+    }
   }
 
   private drawShape(
@@ -180,37 +221,198 @@ export class Renderer {
     }
   }
 
-  private drawHud(fps: number, debug: DebugInfo): void {
+  private drawHoopBack(hoop: Hoop): void {
     const ctx = this.ctx;
-    const margin = CONFIG.render.hudMargin;
+    const H = CONFIG.hoop;
+    const palette = H.palette;
+    const wallX = hoop.isLeft ? 0 : CONFIG.world.width;
 
-    ctx.textBaseline = 'top';
-    ctx.textAlign = 'left';
+    // Penyangga papan ke dinding.
+    const supportStart = this.toScreen(wallX, hoop.backboardCenter.y);
+    const supportEnd = this.toScreen(hoop.backboardCenter.x, hoop.backboardCenter.y);
+    ctx.strokeStyle = palette.support;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(supportStart.x, supportStart.y);
+    ctx.lineTo(supportEnd.x, supportEnd.y);
+    ctx.stroke();
 
-    ctx.font = CONFIG.render.titleFont;
-    ctx.fillStyle = CONFIG.render.text;
-    ctx.fillText('RAGDOLL HOOPS — Phase 2: Ragdoll', margin, margin);
+    // Papan.
+    const board = this.toScreen(hoop.backboardCenter.x, hoop.backboardCenter.y);
+    const boardWidth = hoop.backboardHalfWidth * 2 * CONFIG.physics.pxPerMeter;
+    const boardHeight = hoop.backboardHalfHeight * 2 * CONFIG.physics.pxPerMeter;
+    ctx.fillStyle = palette.backboard;
+    ctx.strokeStyle = palette.backboardStroke;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.rect(board.x - boardWidth / 2, board.y - boardHeight / 2, boardWidth, boardHeight);
+    ctx.fill();
+    ctx.stroke();
 
-    ctx.font = CONFIG.render.hudFont;
-    ctx.fillStyle = CONFIG.render.textMuted;
-    ctx.fillText(
-      'A/D or ←/→: walk   W/↑/Space: jump   R: reset',
-      margin,
-      CONFIG.canvas.height - margin - 14,
-    );
+    // Kotak kecil di papan (visual).
+    const squareSize = Math.min(boardWidth * 1.4, 34);
+    const squareY = this.toScreen(hoop.rimCenter.x, hoop.rimY + 0.28);
+    ctx.strokeStyle = palette.backboardStroke;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(squareY.x - squareSize / 2, squareY.y - 6, squareSize, 18);
 
-    ctx.textAlign = 'right';
-    ctx.fillStyle = CONFIG.render.text;
-    ctx.fillText(`${Math.round(fps)} FPS`, CONFIG.canvas.width - margin, margin);
+    // Rim: batang + dua titik.
+    const near = this.toScreen(hoop.nearPost.x, hoop.nearPost.y);
+    const far = this.toScreen(hoop.farPost.x, hoop.farPost.y);
+    const postRadius = H.rimPostRadius * CONFIG.physics.pxPerMeter;
 
-    if (CONFIG.render.showDebugHud) {
-      const degrees = (debug.torsoAngleRad * 180) / Math.PI;
-      ctx.fillStyle = CONFIG.render.textMuted;
-      ctx.fillText(
-        `torso ${degrees.toFixed(0)}°  ${debug.grounded ? 'grounded' : 'airborne'}`,
-        CONFIG.canvas.width - margin,
-        margin + 20,
-      );
+    ctx.strokeStyle = palette.rimStroke;
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(near.x, near.y);
+    ctx.lineTo(far.x, far.y);
+    ctx.stroke();
+
+    ctx.strokeStyle = palette.rim;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(near.x, near.y);
+    ctx.lineTo(far.x, far.y);
+    ctx.stroke();
+
+    for (const post of [near, far]) {
+      ctx.beginPath();
+      ctx.arc(post.x, post.y, postRadius, 0, Math.PI * 2);
+      ctx.fillStyle = palette.rim;
+      ctx.fill();
+      ctx.strokeStyle = palette.rimStroke;
+      ctx.lineWidth = 2;
+      ctx.stroke();
     }
+  }
+
+  private drawNet(hoop: Hoop, time: number): void {
+    const ctx = this.ctx;
+    const H = CONFIG.hoop;
+    const segments = H.netSegments;
+
+    const topLeftX = Math.min(hoop.nearPost.x, hoop.farPost.x);
+    const topRightX = Math.max(hoop.nearPost.x, hoop.farPost.x);
+    const bottomLeftX = topLeftX + H.rimRadius * 0.35;
+    const bottomRightX = topRightX - H.rimRadius * 0.35;
+    const topY = hoop.rimY;
+    const bottomY = hoop.rimY - H.netDepth;
+    const sway = Math.sin(time * 3.2 + (hoop.isLeft ? 0 : 1.7)) * 1.5;
+
+    const topPoint = (t: number): ScreenPoint =>
+      this.toScreen(topLeftX + (topRightX - topLeftX) * t, topY);
+    const bottomPoint = (t: number): ScreenPoint =>
+      this.toScreen(bottomLeftX + (bottomRightX - bottomLeftX) * t, bottomY);
+
+    ctx.strokeStyle = H.palette.net;
+    ctx.lineWidth = 1.5;
+
+    // Untai vertikal.
+    ctx.beginPath();
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const top = topPoint(t);
+      const bottom = bottomPoint(t);
+      ctx.moveTo(top.x, top.y);
+      ctx.lineTo(bottom.x + sway, bottom.y);
+    }
+    ctx.stroke();
+
+    // Untai horizontal.
+    for (const t of [1 / 3, 2 / 3, 1]) {
+      const leftTop = topPoint(0);
+      const leftBottom = bottomPoint(0);
+      const rightTop = topPoint(1);
+      const rightBottom = bottomPoint(1);
+      const left = {
+        x: leftTop.x + (leftBottom.x - leftTop.x) * t + sway * t,
+        y: leftTop.y + (leftBottom.y - leftTop.y) * t,
+      };
+      const right = {
+        x: rightTop.x + (rightBottom.x - rightTop.x) * t + sway * t,
+        y: rightTop.y + (rightBottom.y - rightTop.y) * t,
+      };
+      ctx.beginPath();
+      ctx.moveTo(left.x, left.y);
+      ctx.lineTo(right.x, right.y);
+      ctx.stroke();
+    }
+  }
+
+  private drawSensors(hoop: Hoop): void {
+    const ctx = this.ctx;
+    const H = CONFIG.hoop;
+    const halfW = H.sensorHalfWidth * CONFIG.physics.pxPerMeter;
+    const halfH = H.sensorHalfHeight * CONFIG.physics.pxPerMeter;
+
+    ctx.fillStyle = CONFIG.render.sensorDebug;
+    for (const center of [hoop.sensorUpperCenter, hoop.sensorLowerCenter]) {
+      const point = this.toScreen(center.x, center.y);
+      ctx.fillRect(point.x - halfW, point.y - halfH, halfW * 2, halfH * 2);
+    }
+  }
+
+  private drawBall(view: BodyView): void {
+    const ctx = this.ctx;
+    const point = this.toScreen(view.x, view.y);
+    const radius = CONFIG.ball.radiusPx;
+    const palette = CONFIG.ball.palette;
+
+    ctx.save();
+    ctx.translate(point.x, point.y);
+    ctx.rotate(-view.angle);
+
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    ctx.fillStyle = palette.fill;
+    ctx.fill();
+    ctx.strokeStyle = palette.stroke;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Seam bola.
+    ctx.strokeStyle = palette.seam;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-radius, 0);
+    ctx.lineTo(radius, 0);
+    ctx.moveTo(0, -radius);
+    ctx.lineTo(0, radius);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(-radius * 0.9, 0, radius * 0.95, -0.85, 0.85);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(radius * 0.9, 0, radius * 0.95, Math.PI - 0.85, Math.PI + 0.85);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  private drawCharge(player: PlayerRender): void {
+    if (player.charge <= 0.02) return;
+
+    const head = player.parts.find((part) => part.name === 'head');
+    if (!head) return;
+
+    const ctx = this.ctx;
+    const headHalfHeight = CONFIG.ragdoll.partSizesPx.head.halfHeight;
+    const x = head.view.x * CONFIG.physics.pxPerMeter;
+    const y =
+      CONFIG.canvas.height -
+      head.view.y * CONFIG.physics.pxPerMeter -
+      headHalfHeight -
+      8;
+    const width = 40;
+    const height = 5;
+
+    ctx.fillStyle = CONFIG.render.chargeBack;
+    ctx.fillRect(x - width / 2, y, width, height);
+    ctx.fillStyle = CONFIG.render.chargeFill;
+    ctx.fillRect(x - width / 2 + 1, y + 1, (width - 2) * player.charge, height - 2);
+    ctx.strokeStyle = CONFIG.render.panelStroke;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x - width / 2, y, width, height);
   }
 }

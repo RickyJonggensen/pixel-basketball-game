@@ -38,10 +38,27 @@ interface AngleLimits {
   upper: number;
 }
 
+export interface RagdollPalette {
+  head: string;
+  torso: string;
+  upperArm: string;
+  lowerArm: string;
+  upperLeg: string;
+  lowerLeg: string;
+  stroke: string;
+}
+
+export interface RagdollOptions {
+  spawnX: number;
+  /** groupIndex negatif per tim: self-collision off, beda tim tetap tabrakan. */
+  groupIndex: number;
+  palette: RagdollPalette;
+}
+
 /**
  * Ragdoll 11 bagian (BLUEPRINT 6.1) dengan revolute joint + limit.
  * Bagian tubuh dalam satu tim diberi groupIndex negatif agar tidak saling
- * bertabrakan (self-collision off); nanti tim lain memakai group berbeda.
+ * bertabrakan (self-collision off); tim lain memakai group negatif berbeda.
  */
 export class Ragdoll {
   readonly parts: readonly RagdollPart[];
@@ -53,9 +70,15 @@ export class Ragdoll {
 
   private readonly footBodies: readonly Body[];
   private readonly initialState: readonly { x: number; y: number; angle: number }[];
+  private readonly groupIndex: number;
 
-  constructor(private readonly world: World) {
+  constructor(
+    private readonly world: World,
+    options: RagdollOptions,
+  ) {
     const P = CONFIG.ragdoll;
+    const palette = options.palette;
+    this.groupIndex = options.groupIndex;
     const ppm = CONFIG.physics.pxPerMeter;
     const sizes = P.partSizesPx;
 
@@ -81,7 +104,7 @@ export class Ragdoll {
     const elbowY = shoulderY - 2 * upperArmH;
     const lowerArmY = elbowY - lowerArmH;
 
-    const x = P.spawnX;
+    const x = options.spawnX;
     const legX = P.layout.legOffsetX;
     const armX = P.layout.armOffsetX;
 
@@ -94,16 +117,16 @@ export class Ragdoll {
     ): RagdollPart =>
       this.createPart(name, halfW(size), halfH(size), bodyX, bodyY, color);
 
-    const head = make('head', sizes.head, x, headY, P.palette.head);
-    const torso = make('torso', sizes.torso, x, torsoY, P.palette.torso);
-    const upperArmL = make('upperArmL', sizes.upperArm, x - armX, upperArmY, P.palette.upperArm);
-    const upperArmR = make('upperArmR', sizes.upperArm, x + armX, upperArmY, P.palette.upperArm);
-    const lowerArmL = make('lowerArmL', sizes.lowerArm, x - armX, lowerArmY, P.palette.lowerArm);
-    const lowerArmR = make('lowerArmR', sizes.lowerArm, x + armX, lowerArmY, P.palette.lowerArm);
-    const upperLegL = make('upperLegL', sizes.upperLeg, x - legX, upperLegY, P.palette.upperLeg);
-    const upperLegR = make('upperLegR', sizes.upperLeg, x + legX, upperLegY, P.palette.upperLeg);
-    const lowerLegL = make('lowerLegL', sizes.lowerLeg, x - legX, lowerLegY, P.palette.lowerLeg);
-    const lowerLegR = make('lowerLegR', sizes.lowerLeg, x + legX, lowerLegY, P.palette.lowerLeg);
+    const head = make('head', sizes.head, x, headY, palette.head);
+    const torso = make('torso', sizes.torso, x, torsoY, palette.torso);
+    const upperArmL = make('upperArmL', sizes.upperArm, x - armX, upperArmY, palette.upperArm);
+    const upperArmR = make('upperArmR', sizes.upperArm, x + armX, upperArmY, palette.upperArm);
+    const lowerArmL = make('lowerArmL', sizes.lowerArm, x - armX, lowerArmY, palette.lowerArm);
+    const lowerArmR = make('lowerArmR', sizes.lowerArm, x + armX, lowerArmY, palette.lowerArm);
+    const upperLegL = make('upperLegL', sizes.upperLeg, x - legX, upperLegY, palette.upperLeg);
+    const upperLegR = make('upperLegR', sizes.upperLeg, x + legX, upperLegY, palette.upperLeg);
+    const lowerLegL = make('lowerLegL', sizes.lowerLeg, x - legX, lowerLegY, palette.lowerLeg);
+    const lowerLegR = make('lowerLegR', sizes.lowerLeg, x + legX, lowerLegY, palette.lowerLeg);
 
     this.parts = [
       head,
@@ -268,8 +291,11 @@ export class Ragdoll {
       density: P.density,
       friction: P.friction,
       restitution: P.restitution,
-      // groupIndex -1 = bagian tubuh sendiri tidak saling bertabrakan.
-      filterGroupIndex: -1,
+      // groupIndex negatif per tim = bagian tubuh sendiri tidak saling
+      // bertabrakan; tim lain memakai group berbeda sehingga tetap tabrakan.
+      filterCategoryBits: CONFIG.collision.categoryCharacter,
+      filterMaskBits: CONFIG.collision.allCategories,
+      filterGroupIndex: this.groupIndex,
     });
 
     return { name, body, color };

@@ -391,6 +391,13 @@ dan catat penyebab & solusinya di PROGRESS.md.
 | 2026-12-13 | Dorong horizontal torso + kedua kaki saat jalan | mencegah torsi pitching antara torso dan kaki yang tertinggal |
 | 2026-12-13 | Coyote time + jump buffer untuk lompat | kontak kaki bisa hilang sesaat saat langkah berjalan |
 | 2026-12-13 | Recovery ragdoll lewat PD gain lebih tinggi saat jatuh | memenuhi kriteria bangun lagi tanpa state khusus |
+| 2026-12-13 | Tim A/B memakai `groupIndex` -1/-2 | self-collision off per tim, tetapi tim berbeda tetap bertabrakan |
+| 2026-12-13 | Rim `0x0004` hanya vs bola, sensor `0x0008` hanya bola, papan `0x0010` vs semua | karakter bisa dunk tanpa nyangkut; sensor tidak terpicu karakter |
+| 2026-12-13 | Skor wajib sensor atas lalu bawah dalam 1.5 s + cooldown 0.5 s | cegah skor dari bawah dan double-count |
+| 2026-12-13 | Aim assist balistik dengan sudut masuk 55°, charge menskalakan power | hasil lemparan konsisten; fallback 65° jika target tak terjangkau |
+| 2026-12-13 | Bola non-collide dengan karakter saat dipegang dan 0.2 s setelah dilepas | cegah jitter dan bola menabrak lengan pelempar |
+| 2026-12-13 | 2 poin normal; 3 poin jika origin lempar ≥ 7.5 m dari ring | aturan jarak jauh sederhana sesuai BLUEPRINT 7.2 |
+| 2026-12-13 | Golden Basket: skor berikutnya langsung menang | aturan seri blueprint, tanpa timer tambahan |
 
 (Agent: tambahkan baris baru setiap membuat keputusan penting.)
 

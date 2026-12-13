@@ -1,0 +1,215 @@
+import { Box, Circle, Contact, Vec2, World } from 'planck';
+import { CONFIG, TeamId } from '../config';
+
+export type HoopSide = 'left' | 'right';
+type SensorLevel = 'upper' | 'lower';
+type ScoreState = 'idle' | 'armed' | 'scored';
+
+interface SensorUserData {
+  kind: 'sensor';
+  hoop: Hoop;
+  level: SensorLevel;
+}
+
+interface BallUserData {
+  kind: 'ball';
+}
+
+/**
+ * Ring + papan + dua sensor skor (BLUEPRINT 7.3).
+ * - Papan static, bertabrakan dengan semua.
+ * - Rim dua titik static kecil, hanya bertabrakan dengan bola.
+ * - Sensor atas & bawah: skor hanya jika bola menyentuh sensor atas lalu
+ *   sensor bawah dalam jendela waktu singkat (anti skor dari bawah/dobel).
+ */
+export class Hoop {
+  readonly side: HoopSide;
+  /** Tim yang bertahan di ring ini. */
+  readonly owner: TeamId;
+  /** Tim yang mendapat poin jika bola masuk ring ini. */
+  readonly scoringTeam: TeamId;
+
+  readonly rimY: number;
+  readonly rimCenter: Vec2;
+  readonly nearPost: Vec2;
+  readonly farPost: Vec2;
+
+  readonly backboardCenter: Vec2;
+  readonly backboardHalfWidth: number;
+  readonly backboardHalfHeight: number;
+
+  readonly sensorUpperCenter: Vec2;
+  readonly sensorLowerCenter: Vec2;
+
+  private upperTouching = false;
+  private lowerTouching = false;
+  private state: ScoreState = 'idle';
+  private armedTimer = 0;
+  private cooldownTimer = 0;
+  private pendingScore = false;
+
+  constructor(private readonly world: World, side: HoopSide) {
+    const H = CONFIG.hoop;
+    this.side = side;
+    this.owner = side === 'left' ? 'a' : 'b';
+    this.scoringTeam = this.owner === 'a' ? 'b' : 'a';
+
+    const dir = side === 'left' ? 1 : -1;
+    const backX =
+      side === 'left' ? H.backboardInset : CONFIG.world.width - H.backboardInset;
+    const innerFaceX = backX + (dir * H.backboardThickness) / 2;
+    const nearPostX = innerFaceX + dir * H.rimPostRadius;
+    const farPostX = nearPostX + dir * 2 * H.rimRadius;
+
+    this.rimY = H.rimHeight;
+    this.nearPost = Vec2(nearPostX, this.rimY);
+    this.farPost = Vec2(farPostX, this.rimY);
+    this.rimCenter = Vec2((nearPostX + farPostX) / 2, this.rimY);
+
+    this.backboardHalfWidth = H.backboardThickness / 2;
+    this.backboardHalfHeight = H.backboardHalfHeight;
+    this.backboardCenter = Vec2(
+      backX,
+      this.rimY - H.backboardBelowRim + H.backboardHalfHeight,
+    );
+
+    this.sensorUpperCenter = Vec2(this.rimCenter.x, this.rimY + H.sensorOffsetY);
+    this.sensorLowerCenter = Vec2(this.rimCenter.x, this.rimY - H.sensorOffsetY);
+
+    this.createBackboard(backX);
+    this.createRimPost(this.nearPost);
+    this.createRimPost(this.farPost);
+    this.createSensor(this.sensorUpperCenter, 'upper');
+    this.createSensor(this.sensorLowerCenter, 'lower');
+
+    world.on('begin-contact', this.onBeginContact);
+    world.on('end-contact', this.onEndContact);
+  }
+
+  get isLeft(): boolean {
+    return this.side === 'left';
+  }
+
+  /** Dipanggil setiap fixed step setelah world.step(). */
+  update(dt: number): void {
+    if (this.state === 'armed') {
+      this.armedTimer -= dt;
+      if (this.armedTimer <= 0) this.state = 'idle';
+    } else if (this.state === 'scored') {
+      this.cooldownTimer -= dt;
+      if (
+        this.cooldownTimer <= 0 &&
+        !this.upperTouching &&
+        !this.lowerTouching
+      ) {
+        this.state = 'idle';
+      }
+    }
+  }
+
+  /** true sekali saat bola sah melewati ring atas -> bawah. */
+  consumeScore(): boolean {
+    if (!this.pendingScore) return false;
+    this.pendingScore = false;
+    return true;
+  }
+
+  private readonly onBeginContact = (contact: Contact): void => {
+    const sensor = this.getSensor(contact);
+    if (!sensor) return;
+
+    if (sensor.level === 'upper') {
+      if (this.upperTouching) return;
+      this.upperTouching = true;
+      if (this.state === 'idle') {
+        this.state = 'armed';
+        this.armedTimer = CONFIG.hoop.sensorWindow;
+      }
+    } else {
+      if (this.lowerTouching) return;
+      this.lowerTouching = true;
+      if (this.state === 'armed') {
+        this.state = 'scored';
+        this.cooldownTimer = CONFIG.hoop.scoreCooldown;
+        this.pendingScore = true;
+      }
+    }
+  };
+
+  private readonly onEndContact = (contact: Contact): void => {
+    const sensor = this.getSensor(contact);
+    if (!sensor) return;
+
+    if (sensor.level === 'upper') this.upperTouching = false;
+    else this.lowerTouching = false;
+
+    if (
+      this.state === 'scored' &&
+      this.cooldownTimer <= 0 &&
+      !this.upperTouching &&
+      !this.lowerTouching
+    ) {
+      this.state = 'idle';
+    }
+  };
+
+  /** Sensor hoop ini yang bersentuhan dengan bola, jika ada. */
+  private getSensor(contact: Contact): SensorUserData | null {
+    const dataA = contact.getFixtureA().getUserData();
+    const dataB = contact.getFixtureB().getUserData();
+
+    const sensor = this.asSensor(dataA) ?? this.asSensor(dataB);
+    if (!sensor) return null;
+
+    const other = sensor === dataA ? dataB : dataA;
+    const otherIsBall = (other as BallUserData | undefined)?.kind === 'ball';
+    return otherIsBall ? sensor : null;
+  }
+
+  private asSensor(data: unknown): SensorUserData | null {
+    const typed = data as SensorUserData | undefined;
+    if (typed?.kind !== 'sensor' || typed.hoop !== this) return null;
+    return typed;
+  }
+
+  private createBackboard(x: number): void {
+    const H = CONFIG.hoop;
+    const body = this.world.createBody({
+      type: 'static',
+      position: Vec2(x, this.backboardCenter.y),
+    });
+    body.setUserData({ kind: 'hoop' });
+    body.createFixture(Box(this.backboardHalfWidth, this.backboardHalfHeight), {
+      friction: H.backboardFriction,
+      restitution: H.backboardRestitution,
+      filterCategoryBits: CONFIG.collision.categoryHoop,
+      filterMaskBits: CONFIG.collision.allCategories,
+    });
+  }
+
+  private createRimPost(position: Vec2): void {
+    const H = CONFIG.hoop;
+    const body = this.world.createBody({ type: 'static', position });
+    body.setUserData({ kind: 'hoop' });
+    body.createFixture(Circle(H.rimPostRadius), {
+      friction: H.rimFriction,
+      restitution: H.rimRestitution,
+      // Rim hanya bertabrakan dengan bola, bukan karakter.
+      filterCategoryBits: CONFIG.collision.categoryRim,
+      filterMaskBits: CONFIG.collision.categoryBall,
+    });
+  }
+
+  private createSensor(position: Vec2, level: SensorLevel): void {
+    const H = CONFIG.hoop;
+    const body = this.world.createBody({ type: 'static', position });
+    body.setUserData({ kind: 'sensor' });
+    const fixture = body.createFixture(Box(H.sensorHalfWidth, H.sensorHalfHeight), {
+      isSensor: true,
+      // Sensor hanya perlu mendeteksi bola.
+      filterCategoryBits: CONFIG.collision.categorySensor,
+      filterMaskBits: CONFIG.collision.categoryBall,
+    });
+    fixture.setUserData({ kind: 'sensor', hoop: this, level } satisfies SensorUserData);
+  }
+}

@@ -1,5 +1,6 @@
-import { Vec2 } from 'planck';
-import { CONFIG } from '../config';
+import { Body, Vec2 } from 'planck';
+import { CONFIG, TeamId } from '../config';
+import { Ball } from './ball';
 import { Ragdoll } from './ragdoll';
 
 const DEG = Math.PI / 180;
@@ -15,33 +16,103 @@ function normalizeAngle(angle: number): number {
   return result;
 }
 
+export interface ControllerInput {
+  direction: number;
+  jumpPressed: boolean;
+  armHeld: boolean;
+  armReleased: boolean;
+}
+
+export interface AimTarget {
+  x: number;
+  y: number;
+}
+
 /**
- * Kontrol ragdoll Fase 2 (BLUEPRINT 6.3b/6.4):
- * - gerak horizontal pada torso,
- * - motor servo di pinggul & lutut untuk berdiri/melangkah,
- * - PD controller agar torso tegak (lebih kuat saat terjatuh = recovery),
- * - kepala distabilkan ringan terhadap torso.
- * Aksi lengan/lempar belum ada (Fase 3).
+ * Kecepatan awal agar bola melewati target dengan sudut masuk tertentu
+ * (turun ke ring). Dipakai aim assist; null jika target tidak terjangkau.
+ */
+function requiredLaunch(
+  dx: number,
+  dy: number,
+  entryAngleRad: number,
+): { vx: number; vy: number } | null {
+  if (dx < 0.05) return null;
+
+  const g = CONFIG.physics.gravity;
+  const tan = Math.tan(entryAngleRad);
+  const denominator = dy + dx * tan;
+  if (denominator <= 0.01) return null;
+
+  const vx = Math.sqrt((0.5 * g * dx * dx) / denominator);
+  const vy = (g * dx) / vx - vx * tan;
+  if (vy <= 0) return null;
+
+  return { vx, vy };
+}
+
+/**
+ * Kontrol ragdoll (BLUEPRINT 6.3b/6.4):
+ * - gerak, motor servo pinggul/lutut, PD torso & kepala,
+ * - aksi lengan: ambil bola, tahan untuk charge, lepas untuk lempar
+ *   dengan aim assist ke ring lawan.
  */
 export class RagdollController {
   private phase = 0;
   private timeSinceGrounded = 999;
   private jumpBuffer = 0;
+  private facing: number;
+  private readonly initialFacing: number;
+  private holding = false;
+  private heldTime = 0;
 
-  constructor(private readonly ragdoll: Ragdoll) {}
+  private readonly handBodies: readonly Body[];
+
+  constructor(
+    private readonly ragdoll: Ragdoll,
+    private readonly ball: Ball,
+    private readonly team: TeamId,
+    initialFacing: number,
+  ) {
+    this.facing = initialFacing;
+    this.initialFacing = initialFacing;
+    this.handBodies = ragdoll.parts
+      .filter((part) => part.name === 'lowerArmL' || part.name === 'lowerArmR')
+      .map((part) => part.body);
+  }
+
+  get facingDirection(): number {
+    return this.facing;
+  }
+
+  get isHoldingBall(): boolean {
+    return this.holding;
+  }
+
+  /** 0..1 untuk bar charge di atas kepala. */
+  get charge01(): number {
+    if (!this.holding) return 0;
+    return clamp(this.heldTime / CONFIG.ragdoll.arm.chargeMaxTime, 0, 1);
+  }
 
   reset(): void {
     this.phase = 0;
     this.timeSinceGrounded = 999;
     this.jumpBuffer = 0;
+    this.holding = false;
+    this.heldTime = 0;
+    this.facing = this.initialFacing;
+    this.setArmMotorsEnabled(false);
   }
 
-  update(dt: number, direction: number, jumpPressed: boolean): void {
+  update(dt: number, input: ControllerInput, target: AimTarget): void {
+    if (input.direction !== 0) this.facing = Math.sign(input.direction);
+
     const grounded = this.ragdoll.isGrounded();
     const jump = CONFIG.ragdoll.jump;
 
     this.timeSinceGrounded = grounded ? 0 : this.timeSinceGrounded + dt;
-    if (jumpPressed) this.jumpBuffer = jump.bufferTime;
+    if (input.jumpPressed) this.jumpBuffer = jump.bufferTime;
     else this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
 
     const canJump = grounded || this.timeSinceGrounded <= jump.coyoteTime;
@@ -51,10 +122,11 @@ export class RagdollController {
       this.timeSinceGrounded = 999;
     }
 
-    this.driveTorso(dt, direction, grounded);
+    this.driveTorso(dt, input.direction, grounded);
     this.applyTorsoPid();
-    this.applyLegServos(dt, direction, grounded);
+    this.applyLegServos(dt, input.direction, grounded);
     this.applyHeadPid();
+    this.updateArms(dt, input, target);
   }
 
   private driveTorso(dt: number, direction: number, grounded: boolean): void {
@@ -125,6 +197,150 @@ export class RagdollController {
     const torque = -H.kp * relativeAngle - H.kd * relativeVelocity;
 
     head.applyTorque(clamp(torque, -H.maxTorque, H.maxTorque));
+  }
+
+  private updateArms(dt: number, input: ControllerInput, target: AimTarget): void {
+    const A = CONFIG.ragdoll.arm;
+
+    // Bola bisa hilang dari pegangan (reset skor, dsb.).
+    if (this.holding && !this.ball.isHeldBy(this)) {
+      this.holding = false;
+      this.heldTime = 0;
+    }
+
+    if (input.armHeld) {
+      if (!this.holding && this.ball.isFree() && this.handDistance() <= A.grabRadius) {
+        if (this.ball.tryGrab(this)) {
+          this.holding = true;
+          this.heldTime = 0;
+        }
+      }
+
+      if (this.holding) {
+        this.heldTime += dt;
+        const torso = this.ragdoll.torso.getPosition();
+        const holdX = clamp(
+          torso.x + this.facing * A.holdOffsetX,
+          0.5,
+          CONFIG.world.width - 0.5,
+        );
+        const holdY = torso.y + A.holdOffsetY;
+        this.ball.holdAt(holdX, holdY);
+        this.aimArms(holdX, holdY);
+        return;
+      }
+
+      // Tanpa bola: lengan mengarah ke bola terdekat, atau ke atas-depan.
+      const ballPosition = this.ball.getPosition();
+      const torso = this.ragdoll.torso.getPosition();
+      const near = Math.hypot(ballPosition.x - torso.x, ballPosition.y - torso.y) < 5;
+      this.aimArms(
+        near ? ballPosition.x : torso.x + this.facing * 1.5,
+        near ? ballPosition.y : torso.y + 2.5,
+      );
+      return;
+    }
+
+    if (input.armReleased) this.throwBall(target);
+
+    if (this.holding) this.ball.release(this);
+    this.holding = false;
+    this.heldTime = 0;
+    this.setArmMotorsEnabled(false);
+  }
+
+  private handDistance(): number {
+    const ballPosition = this.ball.getPosition();
+    let nearest = Number.POSITIVE_INFINITY;
+
+    for (const hand of this.handBodies) {
+      const position = hand.getPosition();
+      nearest = Math.min(
+        nearest,
+        Math.hypot(ballPosition.x - position.x, ballPosition.y - position.y),
+      );
+    }
+
+    return nearest;
+  }
+
+  private aimArms(targetX: number, targetY: number): void {
+    const A = CONFIG.ragdoll.arm;
+    const J = CONFIG.ragdoll.joints;
+    const torsoAngle = normalizeAngle(this.ragdoll.torso.getAngle());
+    const joints = this.ragdoll.joints;
+
+    const shoulders = [joints.shoulderL, joints.shoulderR];
+    for (const joint of shoulders) {
+      const anchor = joint.getAnchorA();
+      const desiredWorld = Math.atan2(targetX - anchor.x, -(targetY - anchor.y));
+      const targetAngle = clamp(
+        normalizeAngle(desiredWorld - torsoAngle),
+        J.shoulderDeg.lower * DEG,
+        J.shoulderDeg.upper * DEG,
+      );
+      const error = targetAngle - joint.getJointAngle();
+      joint.enableMotor(true);
+      joint.setMaxMotorTorque(A.shoulderMaxTorque);
+      joint.setMotorSpeed(
+        clamp(error * A.aimServoKp, -A.shoulderMotorSpeed, A.shoulderMotorSpeed),
+      );
+    }
+
+    const elbows = [joints.elbowL, joints.elbowR];
+    const elbowTarget = A.elbowBendDeg * DEG;
+    for (const joint of elbows) {
+      const error = elbowTarget - joint.getJointAngle();
+      joint.enableMotor(true);
+      joint.setMaxMotorTorque(A.elbowMaxTorque);
+      joint.setMotorSpeed(
+        clamp(error * A.aimServoKp, -A.elbowMotorSpeed, A.elbowMotorSpeed),
+      );
+    }
+  }
+
+  private setArmMotorsEnabled(enabled: boolean): void {
+    const joints = this.ragdoll.joints;
+    for (const joint of [joints.shoulderL, joints.shoulderR, joints.elbowL, joints.elbowR]) {
+      joint.enableMotor(enabled);
+    }
+  }
+
+  private throwBall(target: AimTarget): void {
+    if (!this.ball.isHeldBy(this)) return;
+
+    const A = CONFIG.ragdoll.arm;
+    const charge = clamp(this.heldTime / A.chargeMaxTime, 0, 1);
+    const origin = this.ball.getPosition();
+    const dx = target.x - origin.x;
+    const dy = target.y - origin.y;
+    const fallbackAngle = 65 * DEG;
+
+    let dirX = this.facing * Math.cos(fallbackAngle);
+    let dirY = Math.sin(fallbackAngle);
+    let speed = A.throwMinSpeed + (A.throwMaxSpeed - A.throwMinSpeed) * charge;
+
+    if (A.assistEnabled) {
+      const launch = requiredLaunch(Math.abs(dx), dy, A.entryAngleDeg * DEG);
+      if (launch) {
+        const required = Math.hypot(launch.vx, launch.vy);
+        const targetSpeed = clamp(required, A.throwMinSpeed, A.throwMaxSpeed);
+        speed = A.throwMinSpeed + (targetSpeed - A.throwMinSpeed) * charge;
+
+        const sign = Math.abs(dx) < 0.05 ? this.facing : Math.sign(dx);
+        dirX = (sign * launch.vx) / required;
+        dirY = launch.vy / required;
+      }
+    }
+
+    this.ball.recordThrow(this.team);
+    this.ball.release(this);
+    this.ball.body.setLinearVelocity(Vec2(dirX * speed, dirY * speed));
+    this.ball.body.setAngularVelocity(A.throwSpin);
+    this.ball.body.setAwake(true);
+
+    this.holding = false;
+    this.heldTime = 0;
   }
 
   private servo(

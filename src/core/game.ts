@@ -1,32 +1,77 @@
-import { CONFIG } from '../config';
+import { CONFIG, TeamId } from '../config';
+import { Match } from '../gameplay/match';
+import { Ball } from '../physics/ball';
+import { Hoop } from '../physics/hoop';
 import { Ragdoll } from '../physics/ragdoll';
-import { RagdollController } from '../physics/ragdollController';
+import {
+  AimTarget,
+  ControllerInput,
+  RagdollController,
+} from '../physics/ragdollController';
 import { PhysicsWorld } from '../physics/world';
-import { BodyView, RagdollRenderPart, Renderer } from '../render/renderer';
+import {
+  BodyView,
+  PlayerRender,
+  RagdollRenderPart,
+  Renderer,
+} from '../render/renderer';
+import { HudData } from '../render/ui';
 import { Input } from './input';
+
+const TEAMS: readonly TeamId[] = ['a', 'b'];
 
 /**
  * Loop utama: fixed timestep + akumulator, render dengan interpolasi.
- * delta di-clamp agar tab yang di-background tidak memicu "spiral of death".
+ * Mengatur dua ragdoll, bola, dua ring, skor, timer, reset posisi, jump ball.
  */
 export class Game {
   private readonly physics = new PhysicsWorld();
-  private readonly ragdoll = new Ragdoll(this.physics.world);
-  private readonly controller = new RagdollController(this.ragdoll);
+  private readonly ball = new Ball(this.physics.world);
+  private readonly leftHoop = new Hoop(this.physics.world, 'left');
+  private readonly rightHoop = new Hoop(this.physics.world, 'right');
+  private readonly ragdolls: Record<TeamId, Ragdoll>;
+  private readonly controllers: Record<TeamId, RagdollController>;
+  private readonly match = new Match();
   private readonly input = new Input(window);
   private readonly renderer: Renderer;
 
   private accumulator = 0;
   private lastTime: number | null = null;
-  private previousViews: BodyView[];
+  private previousViews: Record<TeamId, BodyView[]>;
+  private previousBallView: BodyView;
+  private previousArm: Record<TeamId, boolean> = { a: false, b: false };
+  private stuckTimer = 0;
+  private elapsed = 0;
   private fps = 60;
   private frameCount = 0;
   private fpsElapsed = 0;
   private running = false;
 
   constructor(canvas: HTMLCanvasElement) {
+    this.ragdolls = {
+      a: new Ragdoll(this.physics.world, {
+        spawnX: CONFIG.teams.a.spawnX,
+        groupIndex: CONFIG.teams.a.groupIndex,
+        palette: CONFIG.teams.a.palette,
+      }),
+      b: new Ragdoll(this.physics.world, {
+        spawnX: CONFIG.teams.b.spawnX,
+        groupIndex: CONFIG.teams.b.groupIndex,
+        palette: CONFIG.teams.b.palette,
+      }),
+    };
+
+    this.controllers = {
+      a: new RagdollController(this.ragdolls.a, this.ball, 'a', CONFIG.teams.a.facing),
+      b: new RagdollController(this.ragdolls.b, this.ball, 'b', CONFIG.teams.b.facing),
+    };
+
     this.renderer = new Renderer(canvas);
-    this.previousViews = this.captureViews();
+    this.previousViews = {
+      a: this.captureViews('a'),
+      b: this.captureViews('b'),
+    };
+    this.previousBallView = this.captureBallView();
   }
 
   start(): void {
@@ -49,7 +94,11 @@ export class Game {
       this.accumulator >= CONFIG.physics.fixedDt &&
       steps < CONFIG.physics.maxStepsPerFrame
     ) {
-      this.previousViews = this.captureViews();
+      this.previousViews = {
+        a: this.captureViews('a'),
+        b: this.captureViews('b'),
+      };
+      this.previousBallView = this.captureBallView();
       this.step();
       this.accumulator -= CONFIG.physics.fixedDt;
       steps += 1;
@@ -59,15 +108,15 @@ export class Game {
     if (steps === CONFIG.physics.maxStepsPerFrame) this.accumulator = 0;
 
     const alpha = Math.min(1, this.accumulator / CONFIG.physics.fixedDt);
-    this.renderer.render(
-      this.physics.world,
-      this.buildRenderParts(alpha),
-      this.fps,
-      {
-        torsoAngleRad: this.ragdoll.torso.getAngle(),
-        grounded: this.ragdoll.isGrounded(),
-      },
-    );
+    this.renderer.render({
+      world: this.physics.world,
+      players: this.buildPlayers(alpha),
+      ballView: this.lerpView(this.previousBallView, this.captureBallView(), alpha),
+      hoops: [this.leftHoop, this.rightHoop],
+      hud: this.buildHud(),
+      showSensors: CONFIG.render.showSensors,
+      time: this.elapsed,
+    });
 
     // Jangan buang input jika frame ini belum sempat menjalankan satu step.
     if (steps > 0) this.input.endFrame();
@@ -76,34 +125,172 @@ export class Game {
   };
 
   private step(): void {
-    if (this.input.consume('reset')) {
-      this.ragdoll.reset();
-      this.controller.reset();
-      this.previousViews = this.captureViews();
+    if (this.input.consumeGlobal('reset')) {
+      this.restartMatch();
+      return;
     }
 
-    const direction =
-      (this.input.isDown('right') ? 1 : 0) - (this.input.isDown('left') ? 1 : 0);
-    const jumpPressed = this.input.consume('jump');
+    if (this.match.state === 'over') return;
 
-    this.controller.update(CONFIG.physics.fixedDt, direction, jumpPressed);
+    if (this.match.state === 'scored') {
+      this.match.tick(CONFIG.physics.fixedDt);
+      if (this.match.consumeResetDue()) this.resetPositions();
+      return;
+    }
+
+    const inputA = this.readPlayer('a');
+    const inputB = this.readPlayer('b');
+
+    this.controllers.a.update(CONFIG.physics.fixedDt, inputA, this.targetFor('a'));
+    this.controllers.b.update(CONFIG.physics.fixedDt, inputB, this.targetFor('b'));
+
+    this.ball.update(CONFIG.physics.fixedDt);
     this.physics.step();
+    this.elapsed += CONFIG.physics.fixedDt;
+
+    for (const hoop of [this.leftHoop, this.rightHoop]) {
+      hoop.update(CONFIG.physics.fixedDt);
+      if (hoop.consumeScore()) this.handleScore(hoop);
+    }
+
+    this.match.tick(CONFIG.physics.fixedDt);
+    if (this.match.consumeResetDue()) this.resetPositions();
+
+    this.trackStuckBall(CONFIG.physics.fixedDt);
   }
 
-  private captureViews(): BodyView[] {
-    return this.ragdoll.parts.map((part) => {
+  private readPlayer(team: TeamId): ControllerInput {
+    const held = this.input.isDown(team, 'arm');
+    const released = this.previousArm[team] && !held;
+    this.previousArm[team] = held;
+
+    const direction =
+      (this.input.isDown(team, 'right') ? 1 : 0) -
+      (this.input.isDown(team, 'left') ? 1 : 0);
+
+    return {
+      direction,
+      jumpPressed: this.input.consume(team, 'jump'),
+      armHeld: held,
+      armReleased: released,
+    };
+  }
+
+  private targetFor(team: TeamId): AimTarget {
+    const hoop = team === 'a' ? this.rightHoop : this.leftHoop;
+    return { x: hoop.rimCenter.x, y: hoop.rimCenter.y };
+  }
+
+  private handleScore(hoop: Hoop): void {
+    const record = this.ball.lastThrow;
+    const distance = record
+      ? Math.hypot(record.x - hoop.rimCenter.x, record.y - hoop.rimCenter.y)
+      : 0;
+    const points =
+      distance >= CONFIG.match.threePointDistance
+        ? CONFIG.match.scoreLong
+        : CONFIG.match.scoreNormal;
+
+    this.match.registerScore(hoop.scoringTeam, points);
+  }
+
+  private trackStuckBall(dt: number): void {
+    if (this.ball.isHeld()) {
+      this.stuckTimer = 0;
+      return;
+    }
+
+    const speed = this.ball.body.getLinearVelocity().length();
+    if (speed >= CONFIG.ball.stuckSpeed) {
+      this.stuckTimer = 0;
+      return;
+    }
+
+    const ballPosition = this.ball.getPosition();
+    for (const team of TEAMS) {
+      const torso = this.ragdolls[team].torso.getPosition();
+      const distance = Math.hypot(ballPosition.x - torso.x, ballPosition.y - torso.y);
+      if (distance < CONFIG.ball.stuckClearRadius) {
+        this.stuckTimer = 0;
+        return;
+      }
+    }
+
+    this.stuckTimer += dt;
+    if (this.stuckTimer >= CONFIG.ball.stuckTime) this.resetJumpBall();
+  }
+
+  private resetJumpBall(): void {
+    this.ball.reset();
+    this.stuckTimer = 0;
+    this.previousBallView = this.captureBallView();
+  }
+
+  private restartMatch(): void {
+    this.match.reset();
+    this.resetPositions();
+  }
+
+  private resetPositions(): void {
+    for (const team of TEAMS) {
+      this.ragdolls[team].reset();
+      this.controllers[team].reset();
+    }
+    this.ball.reset();
+    this.stuckTimer = 0;
+
+    this.previousViews = {
+      a: this.captureViews('a'),
+      b: this.captureViews('b'),
+    };
+    this.previousBallView = this.captureBallView();
+    this.previousArm = {
+      a: this.input.isDown('a', 'arm'),
+      b: this.input.isDown('b', 'arm'),
+    };
+  }
+
+  private captureViews(team: TeamId): BodyView[] {
+    return this.ragdolls[team].parts.map((part) => {
       const position = part.body.getPosition();
       return { x: position.x, y: position.y, angle: part.body.getAngle() };
     });
   }
 
-  private buildRenderParts(alpha: number): RagdollRenderPart[] {
-    const current = this.captureViews();
-    return this.ragdoll.parts.map((part, index) => ({
-      body: part.body,
-      color: part.color,
-      view: this.lerpView(this.previousViews[index], current[index], alpha),
-    }));
+  private captureBallView(): BodyView {
+    const position = this.ball.body.getPosition();
+    return { x: position.x, y: position.y, angle: this.ball.body.getAngle() };
+  }
+
+  private buildPlayers(alpha: number): PlayerRender[] {
+    return TEAMS.map((team) => {
+      const current = this.captureViews(team);
+      const parts: RagdollRenderPart[] = this.ragdolls[team].parts.map((part, index) => ({
+        name: part.name,
+        body: part.body,
+        color: part.color,
+        view: this.lerpView(this.previousViews[team][index], current[index], alpha),
+      }));
+
+      return {
+        parts,
+        charge: this.controllers[team].charge01,
+        facing: this.controllers[team].facingDirection,
+      };
+    });
+  }
+
+  private buildHud(): HudData {
+    return {
+      scoreA: this.match.scoreA,
+      scoreB: this.match.scoreB,
+      timeLeft: this.match.timeLeft,
+      state: this.match.state,
+      lastScorer: this.match.lastScorer,
+      lastPoints: this.match.lastPoints,
+      winner: this.match.winner,
+      fps: this.fps,
+    };
   }
 
   private lerpView(previous: BodyView, current: BodyView, alpha: number): BodyView {

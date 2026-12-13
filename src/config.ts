@@ -2,6 +2,8 @@
  * Semua angka tuning fisika/render ada di sini.
  * Jangan hardcode nilai baru di file lain; tambahkan ke CONFIG.
  */
+export type TeamId = 'a' | 'b';
+
 export const CONFIG = {
   canvas: {
     width: 960,
@@ -25,8 +27,50 @@ export const CONFIG = {
     wallFriction: 0.6,
     wallRestitution: 0.1,
   },
+  /** Collision filtering (BLUEPRINT 6.3). */
+  collision: {
+    categoryCharacter: 0x0001,
+    categoryBall: 0x0002,
+    categoryRim: 0x0004,
+    categorySensor: 0x0008,
+    categoryHoop: 0x0010,
+    allCategories: 0xffff,
+  },
+  /** Dua tim: index group negatif berbeda => self-collision off per tim,
+   *  tetapi tim A vs tim B tetap bertabrakan. */
+  teams: {
+    a: {
+      name: 'BLUE',
+      spawnX: 12.5,
+      facing: 1,
+      groupIndex: -1,
+      palette: {
+        head: '#f2c49b',
+        torso: '#1f5fe0',
+        upperArm: '#1749b0',
+        lowerArm: '#1749b0',
+        upperLeg: '#122a66',
+        lowerLeg: '#122a66',
+        stroke: '#0b1220',
+      },
+    },
+    b: {
+      name: 'RED',
+      spawnX: 19.5,
+      facing: -1,
+      groupIndex: -2,
+      palette: {
+        head: '#f2c49b',
+        torso: '#d92f2f',
+        upperArm: '#a82020',
+        lowerArm: '#a82020',
+        upperLeg: '#5c1212',
+        lowerLeg: '#5c1212',
+        stroke: '#0b1220',
+      },
+    },
+  },
   ragdoll: {
-    spawnX: 16,
     spawnYOffset: 0.03,
     density: 1,
     friction: 0.5,
@@ -87,15 +131,98 @@ export const CONFIG = {
       kd: 4,
       maxTorque: 20,
     },
+    /** Aksi lengan / lempar (BLUEPRINT 6.4 + 7.3). */
+    arm: {
+      shoulderMotorSpeed: 12,
+      elbowMotorSpeed: 9,
+      shoulderMaxTorque: 900,
+      elbowMaxTorque: 420,
+      aimServoKp: 18,
+      elbowBendDeg: 10,
+      /** Jarak maksimum bola ke tangan untuk bisa diambil. */
+      grabRadius: 2.4,
+      /** Titik pegang bola relatif torso (meter, arah menghadap). */
+      holdOffsetX: 1.3,
+      holdOffsetY: 0.4,
+      holdStiffness: 18,
+      holdMaxSpeed: 18,
+      holdAngularDamping: 0.9,
+      /** Menahan arm lebih lama = lemparan lebih kuat (dibatasi). */
+      chargeMaxTime: 0.7,
+      throwMinSpeed: 8,
+      throwMaxSpeed: 18,
+      /** Sudut masuk bola ke ring (derajat, di bawah horizontal). */
+      entryAngleDeg: 55,
+      throwSpin: -14,
+      /** Bola tidak menabrak karakter sesaat setelah dilepas (hindari limb). */
+      throwClearTime: 0.2,
+      /** 0 = mati, 1 = koreksi penuh ke ring lawan. */
+      assistEnabled: true,
+    },
+  },
+  ball: {
+    radiusPx: 9,
+    density: 1.1,
+    friction: 0.4,
+    restitution: 0.7,
+    /** Tanpa drag udara agar aim assist balistik tetap akurat. */
+    linearDamping: 0,
+    angularDamping: 0.15,
+    /** Jump ball di tengah lapangan. */
+    spawnX: 16,
+    spawnY: 9,
+    /** Bola diam sekian detik tanpa pemain di dekatnya -> jump ball ulang. */
+    stuckSpeed: 0.45,
+    stuckTime: 3,
+    stuckClearRadius: 2.6,
     palette: {
-      head: '#f2c49b',
-      torso: '#1f5fe0',
-      upperArm: '#1749b0',
-      lowerArm: '#1749b0',
-      upperLeg: '#122a66',
-      lowerLeg: '#122a66',
+      fill: '#f08a24',
+      seam: '#7a3b0e',
       stroke: '#0b1220',
     },
+  },
+  hoop: {
+    /** Tinggi pusat ring dari lantai (meter). */
+    rimHeight: 6,
+    /** Jarak papan dari dinding samping. */
+    backboardInset: 1.9,
+    backboardThickness: 0.14,
+    backboardHalfHeight: 1.1,
+    /** Bagian papan yang berada di bawah garis ring. */
+    backboardBelowRim: 0.45,
+    /** Setengah lebar lubang ring. */
+    rimRadius: 0.6,
+    rimPostRadius: 0.09,
+    /** Sensor skor atas/bawah (BLUEPRINT 7.3). */
+    sensorHalfWidth: 0.5,
+    sensorHalfHeight: 0.18,
+    sensorOffsetY: 0.6,
+    /** Jendela waktu antara sensor atas dan bawah. */
+    sensorWindow: 1.5,
+    scoreCooldown: 0.5,
+    netDepth: 0.55,
+    netSegments: 4,
+    backboardFriction: 0.5,
+    backboardRestitution: 0.55,
+    rimFriction: 0.25,
+    rimRestitution: 0.6,
+    palette: {
+      backboard: '#d7dde8',
+      backboardStroke: '#0b1220',
+      support: '#8a95a6',
+      rim: '#ff7a1a',
+      rimStroke: '#0b1220',
+      net: 'rgba(230, 237, 243, 0.8)',
+    },
+  },
+  match: {
+    duration: 60,
+    /** Jeda setelah skor sebelum posisi di-reset (BLUEPRINT 7.4). */
+    resetDelay: 1.2,
+    scoreNormal: 2,
+    scoreLong: 3,
+    /** Jarak lempar minimal (meter) untuk 3 poin. */
+    threePointDistance: 7.5,
   },
   render: {
     background: '#0b0e14',
@@ -107,8 +234,25 @@ export const CONFIG = {
     textMuted: '#7d8a9c',
     hudFont: '14px monospace',
     titleFont: 'bold 16px monospace',
+    hudScoreFont: 'bold 30px monospace',
+    hudSmallFont: '11px monospace',
+    hudLabelFont: 'bold 12px monospace',
+    bannerFont: 'bold 28px monospace',
+    bannerSubFont: '14px monospace',
+    overlayTitleFont: 'bold 44px monospace',
+    overlayFont: '16px monospace',
     lineWidth: 2,
     hudMargin: 12,
-    showDebugHud: true,
+    showDebugHud: false,
+    showSensors: false,
+    panelFill: 'rgba(11, 14, 20, 0.85)',
+    panelStroke: '#2b3446',
+    overlayFill: 'rgba(5, 7, 12, 0.72)',
+    scoreBlue: '#3d86ff',
+    scoreRed: '#ff4b47',
+    timer: '#e6edf3',
+    chargeBack: 'rgba(5, 7, 12, 0.7)',
+    chargeFill: '#ffd23f',
+    sensorDebug: 'rgba(255, 255, 255, 0.18)',
   },
 } as const;

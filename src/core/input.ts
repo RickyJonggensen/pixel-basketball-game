@@ -1,39 +1,82 @@
-export type Action = 'left' | 'right' | 'jump' | 'reset';
+import { TeamId } from '../config';
 
-const BINDINGS: Record<Action, readonly string[]> = {
-  left: ['ArrowLeft', 'KeyA'],
-  right: ['ArrowRight', 'KeyD'],
-  jump: ['ArrowUp', 'KeyW', 'Space'],
+export type Action = 'left' | 'right' | 'jump' | 'arm';
+export type GlobalAction = 'reset';
+export type PlayerId = TeamId;
+
+/**
+ * Bindings dua pemain lokal (BLUEPRINT 6.4).
+ * P1: A/D gerak, W lompat, S/Space aksi lengan.
+ * P2: panah kiri/kanan, panah atas lompat, panah bawah/Enter aksi lengan.
+ */
+const BINDINGS: Record<PlayerId, Record<Action, readonly string[]>> = {
+  a: {
+    left: ['KeyA'],
+    right: ['KeyD'],
+    jump: ['KeyW'],
+    arm: ['KeyS', 'Space'],
+  },
+  b: {
+    left: ['ArrowLeft'],
+    right: ['ArrowRight'],
+    jump: ['ArrowUp'],
+    arm: ['ArrowDown', 'Enter', 'NumpadEnter'],
+  },
+};
+
+const GLOBAL_BINDINGS: Record<GlobalAction, readonly string[]> = {
   reset: ['KeyR'],
 };
 
-const ALL_CODES = new Set(Object.values(BINDINGS).flat());
+interface BindingInfo {
+  player: PlayerId;
+  action: Action;
+}
 
-function actionForCode(code: string): Action | null {
-  for (const action of Object.keys(BINDINGS) as Action[]) {
-    if (BINDINGS[action].includes(code)) return action;
+const CODE_TO_BINDING = new Map<string, BindingInfo>();
+for (const player of Object.keys(BINDINGS) as PlayerId[]) {
+  for (const action of Object.keys(BINDINGS[player]) as Action[]) {
+    for (const code of BINDINGS[player][action]) {
+      CODE_TO_BINDING.set(code, { player, action });
+    }
   }
-  return null;
+}
+
+const GLOBAL_CODE_TO_ACTION = new Map<string, GlobalAction>();
+for (const action of Object.keys(GLOBAL_BINDINGS) as GlobalAction[]) {
+  for (const code of GLOBAL_BINDINGS[action]) GLOBAL_CODE_TO_ACTION.set(code, action);
+}
+
+const ALL_CODES = new Set([...CODE_TO_BINDING.keys(), ...GLOBAL_CODE_TO_ACTION.keys()]);
+
+function pressedKey(player: PlayerId, action: Action): string {
+  return `${player}:${action}`;
 }
 
 /**
- * Input keyboard minimal untuk Fase 1.
- * `consume()` dipakai untuk aksi sekali tekan (jump/reset) agar tidak
- * terpicu berkali-kali dalam beberapa fixed step per frame.
+ * Input keyboard dua pemain.
+ * `consume()` dipakai untuk aksi sekali tekan (jump) agar tidak terpicu
+ * berkali-kali dalam beberapa fixed step per frame.
  */
 export class Input {
   private readonly down = new Set<string>();
-  private readonly pressed = new Set<Action>();
+  private readonly pressed = new Set<string>();
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (ALL_CODES.has(event.code)) event.preventDefault();
     if (event.repeat) return;
 
-    const action = actionForCode(event.code);
-    if (!action) return;
+    const globalAction = GLOBAL_CODE_TO_ACTION.get(event.code);
+    if (globalAction) {
+      this.pressed.add(`global:${globalAction}`);
+      return;
+    }
+
+    const binding = CODE_TO_BINDING.get(event.code);
+    if (!binding) return;
 
     this.down.add(event.code);
-    this.pressed.add(action);
+    this.pressed.add(pressedKey(binding.player, binding.action));
   };
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {
@@ -52,13 +95,21 @@ export class Input {
     target.addEventListener('blur', this.onBlur);
   }
 
-  isDown(action: Action): boolean {
-    return BINDINGS[action].some((code) => this.down.has(code));
+  isDown(player: PlayerId, action: Action): boolean {
+    return BINDINGS[player][action].some((code) => this.down.has(code));
   }
 
-  consume(action: Action): boolean {
-    if (!this.pressed.has(action)) return false;
-    this.pressed.delete(action);
+  consume(player: PlayerId, action: Action): boolean {
+    const key = pressedKey(player, action);
+    if (!this.pressed.has(key)) return false;
+    this.pressed.delete(key);
+    return true;
+  }
+
+  consumeGlobal(action: GlobalAction): boolean {
+    const key = `global:${action}`;
+    if (!this.pressed.has(key)) return false;
+    this.pressed.delete(key);
     return true;
   }
 
