@@ -114,11 +114,20 @@ export class Hoop {
     return true;
   }
 
-  private readonly onBeginContact = (contact: Contact): void => {
-    const sensor = this.getSensor(contact);
-    if (!sensor) return;
+  reset(): void {
+    this.upperTouching = false;
+    this.lowerTouching = false;
+    this.state = 'idle';
+    this.armedTimer = 0;
+    this.cooldownTimer = 0;
+    this.pendingScore = false;
+  }
 
-    if (sensor.level === 'upper') {
+  private readonly onBeginContact = (contact: Contact): void => {
+    const hit = this.getSensor(contact);
+    if (!hit) return;
+
+    if (hit.sensor.level === 'upper') {
       if (this.upperTouching) return;
       this.upperTouching = true;
       if (this.state === 'idle') {
@@ -128,7 +137,8 @@ export class Hoop {
     } else {
       if (this.lowerTouching) return;
       this.lowerTouching = true;
-      if (this.state === 'armed') {
+      // Hanya sah jika bola benar-benar turun melewati sensor bawah.
+      if (this.state === 'armed' && hit.ballVy <= 0) {
         this.state = 'scored';
         this.cooldownTimer = CONFIG.hoop.scoreCooldown;
         this.pendingScore = true;
@@ -137,10 +147,10 @@ export class Hoop {
   };
 
   private readonly onEndContact = (contact: Contact): void => {
-    const sensor = this.getSensor(contact);
-    if (!sensor) return;
+    const hit = this.getSensor(contact);
+    if (!hit) return;
 
-    if (sensor.level === 'upper') this.upperTouching = false;
+    if (hit.sensor.level === 'upper') this.upperTouching = false;
     else this.lowerTouching = false;
 
     if (
@@ -154,16 +164,21 @@ export class Hoop {
   };
 
   /** Sensor hoop ini yang bersentuhan dengan bola, jika ada. */
-  private getSensor(contact: Contact): SensorUserData | null {
-    const dataA = contact.getFixtureA().getUserData();
-    const dataB = contact.getFixtureB().getUserData();
+  private getSensor(contact: Contact): { sensor: SensorUserData; ballVy: number } | null {
+    const fixtureA = contact.getFixtureA();
+    const fixtureB = contact.getFixtureB();
+    const dataA = fixtureA.getUserData();
+    const dataB = fixtureB.getUserData();
 
     const sensor = this.asSensor(dataA) ?? this.asSensor(dataB);
     if (!sensor) return null;
 
-    const other = sensor === dataA ? dataB : dataA;
+    const otherFixture = sensor === dataA ? fixtureB : fixtureA;
+    const other = otherFixture.getUserData();
     const otherIsBall = (other as BallUserData | undefined)?.kind === 'ball';
-    return otherIsBall ? sensor : null;
+    if (!otherIsBall) return null;
+
+    return { sensor, ballVy: otherFixture.getBody().getLinearVelocity().y };
   }
 
   private asSensor(data: unknown): SensorUserData | null {

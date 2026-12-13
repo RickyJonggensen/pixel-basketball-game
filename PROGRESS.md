@@ -7,18 +7,15 @@
 Fase 3 — Bola, Ring, Skor (selesai)
 
 ## Selesai
-- Bola basket: dynamic circle, bullet anti-tunneling, restitution/friksi dari `CONFIG.ball`; bisa dipegang dan dilempar.
-- Dua ring (kiri/kanan): papan static, dua rim post static, jaring visual, sensor skor atas + bawah.
-- Sensor skor hanya sah jika bola menyentuh sensor **atas lalu bawah** dalam `hoop.sensorWindow` 1.5 s; cooldown 0.5 s mencegah dobel. Skor dari bawah tidak dihitung.
-- Aksi lengan: tahan `S`/`Space` (P1) atau `Down`/`Enter` (P2) di dekat bola untuk grab + charge; lepas untuk melempar. Arah bidik dibantu aim assist balistik dengan sudut masuk 55°.
-- Dua pemain lokal: P1 A/D + W + S/Space, P2 panah kiri/kanan + atas + bawah/Enter. Tim A `groupIndex -1`, tim B `groupIndex -2` (self-collision off per tim, antar tim tetap bertabrakan).
-- Skor 2 poin normal, 3 poin jika origin lemparan ≥ 7.5 m dari ring. Timer 60 detik; skor memicu jeda 1.2 s lalu reset posisi; jump ball di tengah setelah reset.
-- Seri saat waktu habis → Golden Basket (skor berikutnya menang), lalu layar hasil. `R` restart kapan saja.
-- Anti-stuck: bola diam < 0.45 m/s selama 3 s tanpa pemain dalam radius 2.6 m → bola di-reset ke tengah.
-- Collision filter: rim `0x0004` hanya bertabrakan dengan bola; sensor `0x0008` hanya bola; papan `0x0010` bertabrakan dengan semua. Bola mematikan collision dengan karakter saat dipegang dan 0.2 s setelah dilepas.
-- HUD: scoreboard BLUE/RED, timer, banner skor, overlay hasil, bar charge di atas kepala, teks kontrol dua pemain (Bahasa Inggris).
-- Verifikasi browser: 60 FPS, tanpa error/warning konsol. Lemparan jauh tim A +3, lemparan dekat tim B +2, bola dari bawah ring tidak menghasilkan skor, skor beruntun tidak dobel, Golden Basket menghasilkan pemenang, `R` restart, gerak/lompat P1 dan P2 berfungsi.
-- `npm run build` bersih (`tsc --noEmit` + Vite, ~243 kB / 57 kB gzip).
+- Bola basket (`src/physics/ball.ts`): dynamic circle, `bullet: true` anti-tunneling, restitution/friksi dari `CONFIG.ball`; bisa dipegang (velocity servo, collision karakter dimatikan saat dipegang dan 0.2 s setelah dilepas) dan dilempar.
+- Dua ring (`src/physics/hoop.ts`): papan static (`categoryHoop`), dua rim post static (`categoryRim`, hanya bertabrakan dengan bola), jaring visual, sensor skor atas + bawah (`categorySensor`, hanya mendeteksi bola).
+- Sensor skor hanya sah jika bola menyentuh sensor **atas lalu bawah** dalam `hoop.sensorWindow` 1.5 s **dan** kecepatan vertikal bola di sensor bawah `<= 0` (anti tembakan dari bawah setelah memantul); cooldown 0.5 s mencegah double-count. State sensor ikut di-reset lewat `hoop.reset()` saat reset posisi / jump ball.
+- Aksi lengan (`src/physics/ragdollController.ts`): tahan `S`/`Space` (P1) atau `Down`/`Enter` (P2) di dekat bola untuk grab + charge hingga 0.7 s; lepas untuk melempar. Arah bidik dibantu aim assist balistik sudut masuk 55° (dapat dimatikan via `CONFIG.ragdoll.arm.assistEnabled`).
+- Dua pemain lokal (`src/core/input.ts`, `src/physics/ragdoll.ts`): P1 A/D + W + S/Space (`groupIndex: -1`), P2 panah kiri/kanan + atas + bawah/Enter (`groupIndex: -2`) — self-collision off per tim, antar tim tetap bertabrakan.
+- Aturan match (`src/gameplay/match.ts`, `src/core/game.ts`): 2 poin normal, 3 poin jika origin lemparan tim pencetak skor ≥ 7.5 m dari ring (own goal tetap 2 poin). Timer 60 s; skor memicu jeda 1.2 s lalu reset posisi + jump ball di tengah `(16, 9)`. Seri saat waktu habis → Golden Basket (skor berikutnya menang), lalu layar hasil. `R` restart kapan saja.
+- Anti-stuck: bola diam `< 0.45 m/s` selama 3 s tanpa pemain dalam radius 2.6 m → reset jump ball ke tengah.
+- HUD (`src/render/ui.ts`, `src/render/renderer.ts`): scoreboard BLUE/RED, timer, banner skor, overlay hasil, bar charge di atas kepala, teks kontrol dua pemain (Bahasa Inggris).
+- `npm run build` (`tsc --noEmit && vite build`) bersih: `dist/assets/index-CGb82ncZ.js` 243.76 kB (57.28 kB gzip).
 
 ## Sedang dikerjakan
 - (kosong)
@@ -28,15 +25,14 @@ Fase 3 — Bola, Ring, Skor (selesai)
 - Bar charge tipis dan teks kontrol kecil; HUD final baru Fase 6.
 - Aim assist bersifat on/off (`arm.assistEnabled`), belum ada blending parsial. Sudut masuk 55° dengan fallback 65° jika target tidak terjangkau.
 - Papan ring tipis secara visual (ketebalan 0.14 m) walau collision-nya benar.
-- Bola bisa masuk ring sendiri (own goal) dan tetap memberi poin tim lawan — sesuai aturan basket, belum ada pencegahan.
+- Bola bisa masuk ring sendiri (own goal) dan tetap memberi 2 poin untuk tim lawan — sesuai aturan basket, belum ada pencegahan.
 - Belum ada SFX, partikel, shake, slow-mo, atau jaring animasi (Fase 5/6).
 - `showDebugHud` dimatikan; FPS/state tetap bisa dibaca lewat `window.__ragdollGame` saat dev.
 
 ## Catatan penting / keputusan baru
-- Collision kategori baru: `categoryRim`, `categorySensor`, `categoryHoop` di `src/config.ts`.
-- Aim assist memakai solusi balistik sudut masuk tetap; charge hanya menskalakan power antara `throwMinSpeed` dan `throwMaxSpeed`.
-- Bola yang dipegang memakai velocity servo ke titik dada (bukan joint) agar tidak jitter.
-- Timer tetap berjalan selama jeda skor; fisika dibekukan saat `scored` dan `over`.
+- `Hoop.reset()` ditambahkan dan dipanggil saat `resetPositions()` / `resetJumpBall()` agar state `armed`/cooldown tidak terbawa setelah reset atau restart.
+- Sensor bawah ring mensyaratkan `ballVy <= 0` saat kontak untuk mencegah pantulan dari bawah memicu skor setelah menyentuh sensor atas.
+- Perhitungan jarak 3 poin memvalidasi `lastThrow.team === hoop.scoringTeam` agar own-goal pantulan jarak jauh tidak dihitung 3 poin.
 
 ## Langkah berikutnya
-- Fase 4 — AI & Mode: AI state machine (CHASE_BALL/ATTACK/DEFEND/RECOVER), 3 kesulitan, mode VS AI; alur scene menu → pilih → match → hasil → ulang.
+- Fase 4 — AI & Mode: AI state machine (`CHASE_BALL`/`ATTACK`/`DEFEND`/`RECOVER`), 3 kesulitan, mode VS AI; alur scene menu → pilih → match → hasil → ulang.

@@ -183,9 +183,11 @@ export class Game {
 
   private handleScore(hoop: Hoop): void {
     const record = this.ball.lastThrow;
-    const distance = record
-      ? Math.hypot(record.x - hoop.rimCenter.x, record.y - hoop.rimCenter.y)
-      : 0;
+    const fromScorer = record?.team === hoop.scoringTeam;
+    const distance =
+      record && fromScorer
+        ? Math.hypot(record.x - hoop.rimCenter.x, record.y - hoop.rimCenter.y)
+        : 0;
     const points =
       distance >= CONFIG.match.threePointDistance
         ? CONFIG.match.scoreLong
@@ -222,6 +224,8 @@ export class Game {
 
   private resetJumpBall(): void {
     this.ball.reset();
+    this.leftHoop.reset();
+    this.rightHoop.reset();
     this.stuckTimer = 0;
     this.previousBallView = this.captureBallView();
   }
@@ -237,6 +241,8 @@ export class Game {
       this.controllers[team].reset();
     }
     this.ball.reset();
+    this.leftHoop.reset();
+    this.rightHoop.reset();
     this.stuckTimer = 0;
 
     this.previousViews = {
