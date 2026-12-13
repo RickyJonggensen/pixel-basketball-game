@@ -1,20 +1,24 @@
 import { CONFIG } from '../config';
+import { Ragdoll } from '../physics/ragdoll';
+import { RagdollController } from '../physics/ragdollController';
 import { PhysicsWorld } from '../physics/world';
-import { Renderer, BoxView } from '../render/renderer';
+import { BodyView, RagdollRenderPart, Renderer } from '../render/renderer';
 import { Input } from './input';
 
 /**
- * Loop utama Fase 1: fixed timestep + akumulator, render dengan interpolasi.
+ * Loop utama: fixed timestep + akumulator, render dengan interpolasi.
  * delta di-clamp agar tab yang di-background tidak memicu "spiral of death".
  */
 export class Game {
   private readonly physics = new PhysicsWorld();
+  private readonly ragdoll = new Ragdoll(this.physics.world);
+  private readonly controller = new RagdollController(this.ragdoll);
   private readonly input = new Input(window);
   private readonly renderer: Renderer;
 
   private accumulator = 0;
   private lastTime: number | null = null;
-  private previousBox: BoxView;
+  private previousViews: BodyView[];
   private fps = 60;
   private frameCount = 0;
   private fpsElapsed = 0;
@@ -22,7 +26,7 @@ export class Game {
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new Renderer(canvas);
-    this.previousBox = this.captureBox();
+    this.previousViews = this.captureViews();
   }
 
   start(): void {
@@ -45,7 +49,7 @@ export class Game {
       this.accumulator >= CONFIG.physics.fixedDt &&
       steps < CONFIG.physics.maxStepsPerFrame
     ) {
-      this.previousBox = this.captureBox();
+      this.previousViews = this.captureViews();
       this.step();
       this.accumulator -= CONFIG.physics.fixedDt;
       steps += 1;
@@ -57,9 +61,12 @@ export class Game {
     const alpha = Math.min(1, this.accumulator / CONFIG.physics.fixedDt);
     this.renderer.render(
       this.physics.world,
-      this.physics.box,
-      this.lerpBox(alpha),
+      this.buildRenderParts(alpha),
       this.fps,
+      {
+        torsoAngleRad: this.ragdoll.torso.getAngle(),
+        grounded: this.ragdoll.isGrounded(),
+      },
     );
 
     // Jangan buang input jika frame ini belum sempat menjalankan satu step.
@@ -70,27 +77,36 @@ export class Game {
 
   private step(): void {
     if (this.input.consume('reset')) {
-      this.physics.resetBox();
-      this.previousBox = this.captureBox();
+      this.ragdoll.reset();
+      this.controller.reset();
+      this.previousViews = this.captureViews();
     }
 
     const direction =
       (this.input.isDown('right') ? 1 : 0) - (this.input.isDown('left') ? 1 : 0);
-    this.physics.moveBox(direction, CONFIG.physics.fixedDt);
+    const jumpPressed = this.input.consume('jump');
 
-    if (this.input.consume('jump')) this.physics.jumpBox();
-
+    this.controller.update(CONFIG.physics.fixedDt, direction, jumpPressed);
     this.physics.step();
   }
 
-  private captureBox(): BoxView {
-    const position = this.physics.box.getPosition();
-    return { x: position.x, y: position.y, angle: this.physics.box.getAngle() };
+  private captureViews(): BodyView[] {
+    return this.ragdoll.parts.map((part) => {
+      const position = part.body.getPosition();
+      return { x: position.x, y: position.y, angle: part.body.getAngle() };
+    });
   }
 
-  private lerpBox(alpha: number): BoxView {
-    const current = this.captureBox();
-    const previous = this.previousBox;
+  private buildRenderParts(alpha: number): RagdollRenderPart[] {
+    const current = this.captureViews();
+    return this.ragdoll.parts.map((part, index) => ({
+      body: part.body,
+      color: part.color,
+      view: this.lerpView(this.previousViews[index], current[index], alpha),
+    }));
+  }
+
+  private lerpView(previous: BodyView, current: BodyView, alpha: number): BodyView {
     return {
       x: previous.x + (current.x - previous.x) * alpha,
       y: previous.y + (current.y - previous.y) * alpha,

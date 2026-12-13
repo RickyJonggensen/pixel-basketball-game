@@ -388,6 +388,9 @@ dan catat penyebab & solusinya di PROGRESS.md.
 | 2026-12-13 | Pakai paket npm `planck` (1.5.x), bukan `planck-js` | `planck-js` deprecated; API sama |
 | 2026-12-13 | Debug draw custom (polygon/circle), tanpa testbed | planck core tidak mengekspor DebugDraw; hindari peer dep stage-js |
 | 2026-12-13 | Interpolasi render hanya untuk body dinamis | statis tidak bergerak; cukup untuk kebutuhan Fase 1 |
+| 2026-12-13 | Dorong horizontal torso + kedua kaki saat jalan | mencegah torsi pitching antara torso dan kaki yang tertinggal |
+| 2026-12-13 | Coyote time + jump buffer untuk lompat | kontak kaki bisa hilang sesaat saat langkah berjalan |
+| 2026-12-13 | Recovery ragdoll lewat PD gain lebih tinggi saat jatuh | memenuhi kriteria bangun lagi tanpa state khusus |
 
 (Agent: tambahkan baris baru setiap membuat keputusan penting.)
 

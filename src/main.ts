@@ -6,4 +6,10 @@ if (!canvas) {
   throw new Error('Canvas #game not found');
 }
 
-new Game(canvas).start();
+const game = new Game(canvas);
+game.start();
+
+// Dev-only handle untuk verifikasi manual/otomatis via browser console.
+if (import.meta.env.DEV) {
+  (window as Window & { __ragdollGame?: Game }).__ragdollGame = game;
+}

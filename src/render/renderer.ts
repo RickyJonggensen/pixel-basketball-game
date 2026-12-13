@@ -1,10 +1,21 @@
 import { Body, Circle, Polygon, World } from 'planck';
 import { CONFIG } from '../config';
 
-export interface BoxView {
+export interface BodyView {
   x: number;
   y: number;
   angle: number;
+}
+
+export interface RagdollRenderPart {
+  body: Body;
+  color: string;
+  view: BodyView;
+}
+
+export interface DebugInfo {
+  torsoAngleRad: number;
+  grounded: boolean;
 }
 
 interface ScreenPoint {
@@ -13,8 +24,8 @@ interface ScreenPoint {
 }
 
 /**
- * Renderer Canvas 2D untuk Fase 1: background, grid debug, body fisika,
- * dan HUD kontrol/FPS. Resolusi internal tetap; canvas di-letterbox via CSS.
+ * Renderer Canvas 2D: background, grid debug, batas lapangan, bagian ragdoll,
+ * dan HUD kontrol/FPS. Resolusi internal tetap 960x540 (letterbox via CSS).
  */
 export class Renderer {
   private readonly ctx: CanvasRenderingContext2D;
@@ -38,12 +49,16 @@ export class Renderer {
     this.fitToWindow();
   }
 
-  render(world: World, box: Body, boxView: BoxView, fps: number): void {
+  render(
+    world: World,
+    parts: readonly RagdollRenderPart[],
+    fps: number,
+    debug: DebugInfo,
+  ): void {
     const ctx = this.ctx;
-    const { width, height } = CONFIG.canvas;
 
     ctx.fillStyle = CONFIG.render.background;
-    ctx.fillRect(0, 0, width, height);
+    ctx.fillRect(0, 0, CONFIG.canvas.width, CONFIG.canvas.height);
 
     this.drawGrid();
     this.drawCourtBorder();
@@ -51,13 +66,17 @@ export class Renderer {
     ctx.lineWidth = CONFIG.render.lineWidth;
     ctx.lineJoin = 'round';
 
+    const ragdollBodies = new Set<Body>();
+    for (const part of parts) ragdollBodies.add(part.body);
+
     for (let body = world.getBodyList(); body; body = body.getNext()) {
-      if (body === box) continue;
+      if (ragdollBodies.has(body)) continue;
       this.drawBody(body);
     }
 
-    this.drawBoxView(box, boxView);
-    this.drawHud(fps);
+    for (const part of parts) this.drawPart(part);
+
+    this.drawHud(fps, debug);
   }
 
   private fitToWindow(): void {
@@ -112,11 +131,12 @@ export class Renderer {
     });
   }
 
-  private drawBoxView(box: Body, view: BoxView): void {
+  private drawPart(part: RagdollRenderPart): void {
+    const { view } = part;
     const cos = Math.cos(view.angle);
     const sin = Math.sin(view.angle);
 
-    this.drawShape(box, CONFIG.render.boxFill, CONFIG.render.boxStroke, (x, y) =>
+    this.drawShape(part.body, part.color, CONFIG.ragdoll.palette.stroke, (x, y) =>
       this.toScreen(view.x + cos * x - sin * y, view.y + sin * x + cos * y),
     );
   }
@@ -160,7 +180,7 @@ export class Renderer {
     }
   }
 
-  private drawHud(fps: number): void {
+  private drawHud(fps: number, debug: DebugInfo): void {
     const ctx = this.ctx;
     const margin = CONFIG.render.hudMargin;
 
@@ -169,12 +189,12 @@ export class Renderer {
 
     ctx.font = CONFIG.render.titleFont;
     ctx.fillStyle = CONFIG.render.text;
-    ctx.fillText('RAGDOLL HOOPS — Phase 1: Foundation', margin, margin);
+    ctx.fillText('RAGDOLL HOOPS — Phase 2: Ragdoll', margin, margin);
 
     ctx.font = CONFIG.render.hudFont;
     ctx.fillStyle = CONFIG.render.textMuted;
     ctx.fillText(
-      'A/D or ←/→: move   W/↑/Space: jump   R: reset',
+      'A/D or ←/→: walk   W/↑/Space: jump   R: reset',
       margin,
       CONFIG.canvas.height - margin - 14,
     );
@@ -182,5 +202,15 @@ export class Renderer {
     ctx.textAlign = 'right';
     ctx.fillStyle = CONFIG.render.text;
     ctx.fillText(`${Math.round(fps)} FPS`, CONFIG.canvas.width - margin, margin);
+
+    if (CONFIG.render.showDebugHud) {
+      const degrees = (debug.torsoAngleRad * 180) / Math.PI;
+      ctx.fillStyle = CONFIG.render.textMuted;
+      ctx.fillText(
+        `torso ${degrees.toFixed(0)}°  ${debug.grounded ? 'grounded' : 'airborne'}`,
+        CONFIG.canvas.width - margin,
+        margin + 20,
+      );
+    }
   }
 }
