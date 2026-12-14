@@ -10,8 +10,6 @@ import {
 
 export type AIState = 'CHASE_BALL' | 'ATTACK' | 'SHOOT' | 'DEFEND' | 'RECOVER';
 
-const DEG = Math.PI / 180;
-
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
@@ -47,7 +45,10 @@ export class AIController {
     private readonly opponentHoop: Hoop,
     private readonly team: TeamId,
     private readonly difficulty: 'easy' | 'normal' | 'hard',
-  ) {}
+  ) {
+    // Bot memakai aturan jarak yang sama; kesulitan hanya menskalakan goyangan.
+    this.controller.shotSpreadScale = CONFIG.shotSpread.difficultyScale[difficulty];
+  }
 
   reset(): void {
     this.currentState = 'CHASE_BALL';
@@ -64,9 +65,10 @@ export class AIController {
     this.lastX = this.ragdoll.torso.getPosition().x;
     this.stateTimer = 0;
     this.stuckWatchdogTimer = 0;
+    this.controller.shotSpreadScale = CONFIG.shotSpread.difficultyScale[this.difficulty];
   }
 
-  /** Target lempar untuk controller; dipakai Game/headless agar error arah AI nyata. */
+  /** Target lempar untuk controller; dipakai Game/headless. */
   getAimTarget(): AimTarget {
     if (this.currentState === 'SHOOT' && this.shotAimTarget) {
       return this.shotAimTarget;
@@ -334,31 +336,16 @@ export class AIController {
   }
 
   private makeShotAimTarget(): AimTarget {
-    const errorDeg = (Math.random() * 2 - 1) * CONFIG.ai[this.difficulty].shootAimErrorDeg;
-    const errorRad = errorDeg * DEG;
-    const ballPosition = this.ball.getPosition();
+    // Target sama dengan pemain: pusat ring lawan; goyangan ditangani controller.
     const rim = this.opponentHoop.rimCenter;
-    const targetY = rim.y + CONFIG.hoop.sensorOffsetY;
-    const dx = rim.x - ballPosition.x;
-    const dy = targetY - ballPosition.y;
-
-    return {
-      x: ballPosition.x + dx * Math.cos(errorRad) - dy * Math.sin(errorRad),
-      y: ballPosition.y + dx * Math.sin(errorRad) + dy * Math.cos(errorRad),
-    };
+    return { x: rim.x, y: rim.y };
   }
 
   private makeShotChargeTarget(): number {
-    // Hitung charge pada target hasil error agar model lintasan sama dengan lemparan.
     const base = this.controller.getShotChargeForTarget(this.shotAimTarget!)
       ?? CONFIG.ai.shootMaxCharge;
-    const error = (Math.random() * 2 - 1) * CONFIG.ai[this.difficulty].shootChargeError;
 
-    return clamp(
-      base + error,
-      CONFIG.ai.shootMinCharge,
-      CONFIG.ai.shootMaxCharge,
-    );
+    return clamp(base, CONFIG.ai.shootMinCharge, CONFIG.ai.shootMaxCharge);
   }
 
   private cancelShot(nextState: AIState): void {

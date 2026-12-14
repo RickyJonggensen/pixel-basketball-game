@@ -4,6 +4,13 @@
  */
 export type TeamId = 'a' | 'b';
 
+/**
+ * Setengah-lebar goyangan arah tembakan (derajat) pada jarak dekat dan jauh.
+ * Dipakai kurva smoothstep di CONFIG.shotSpread; fisika tetap menentukan masuk.
+ */
+export const SHOT_SPREAD_NEAR = 2.0;
+export const SHOT_SPREAD_FAR = 10.0;
+
 export const CONFIG = {
   canvas: {
     width: 960,
@@ -19,6 +26,31 @@ export const CONFIG = {
     /** Batas delta agar fisika tidak meledak saat tab kembali aktif. */
     maxFrameDelta: 0.25,
     maxStepsPerFrame: 10,
+  },
+  /** Penalti akurasi tembakan berbasis jarak (berlaku untuk pemain dan bot). */
+  shotSpread: {
+    nearDeg: SHOT_SPREAD_NEAR,
+    farDeg: SHOT_SPREAD_FAR,
+    /** Kurva halus: spread minimum di curveStart, maksimum di curveEnd (meter). */
+    curveStart: 2.5,
+    curveEnd: 13.5,
+    /** Goyangan tenaga (fraksi kecepatan) per derajat goyangan arah. */
+    powerPerDeg: 0.02,
+    /** Batas atas agar tembakan jauh tetap mungkin masuk (bukan 0%). */
+    maxDeg: 10,
+    maxPower: 0.18,
+    /** Pengali goyangan dari keadaan fisik gerak yang sudah ada. */
+    runFactor: 1.6,
+    airFactor: 1.35,
+    pushedFactor: 2.0,
+    /** Kecepatan horizontal (m/s) yang dianggap dorongan keras. */
+    pushSpeed: 6.0,
+    /** Bot: kesulitan hanya mengubah besar goyangan. */
+    difficultyScale: {
+      easy: 1.7,
+      normal: 1.0,
+      hard: 0.5,
+    },
   },
   ai: {
     /** Rentang tembakan fleksibel; latch maksimum baru dibuka di luar max + hysteresis. */
@@ -38,24 +70,18 @@ export const CONFIG = {
       repositionSpeed: 3.2,
       mistakeChance: 0.25,
       reachRadius: 2.2,
-      shootAimErrorDeg: 5,
-      shootChargeError: 0.15,
     },
     normal: {
       reactionTime: 0.2,
       repositionSpeed: 4.2,
       mistakeChance: 0.1,
       reachRadius: 2.5,
-      shootAimErrorDeg: 2,
-      shootChargeError: 0.06,
     },
     hard: {
       reactionTime: 0.08,
       repositionSpeed: 4.8,
       mistakeChance: 0.02,
       reachRadius: 2.8,
-      shootAimErrorDeg: 0,
-      shootChargeError: 0,
     },
   },
   world: {

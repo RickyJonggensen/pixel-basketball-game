@@ -400,6 +400,7 @@ dan catat penyebab & solusinya di PROGRESS.md.
 | 2026-12-13 | Golden Basket: skor berikutnya langsung menang | aturan seri blueprint, tanpa timer tambahan |
 | 2026-12-13 | Tuning gerak jalan ragdoll | Menambahkan `CONFIG.move` (`maxSpeed: 4.5`, `accelTime: 0.4`, `decelTime: 0.15`) dengan rampa kecepatan horizontal halus di `ragdollController` untuk mencapai target 4 detik dari ujung ke tengah lapangan. |
 | 2026-12-13 | State `SHOOT` AI bersifat komit, dengan hysteresis jarak dan cooldown setelah lepas | Mencegah pelepasan probabilistik per tick pada charge rendah, re-grab langsung, dan pembatalan charge oleh transisi state; watchdog tetap berlaku di luar `SHOOT`. |
+| 2026-12-14 | Penalti akurasi tembakan berbasis jarak dipusatkan di `RagdollController.throwBall` (smoothstep + power spread, cap `maxDeg`/`maxPower`) | Pemain dan bot memakai aturan sama; kesulitan hanya menskalakan goyangan dan fisika tetap menentukan skor. |
 
 (Agent: tambahkan baris baru setiap membuat keputusan penting.)
 

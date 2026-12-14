@@ -65,6 +65,11 @@ export class RagdollController {
   private readonly initialFacing: number;
   private holding = false;
   private heldTime = 0;
+  /**
+   * Skala goyangan tembakan. Pemain memakai 1; AI mengubahnya sesuai kesulitan
+   * sehingga bot memakai aturan jarak yang sama dengan besar goyangan berbeda.
+   */
+  shotSpreadScale = 1;
 
   private readonly handBodies: readonly Body[];
 
@@ -73,6 +78,8 @@ export class RagdollController {
     private readonly ball: Ball,
     private readonly team: TeamId,
     initialFacing: number,
+    /** Posisi horizontal ring lawan; null berarti pakai target lempar. */
+    private readonly opponentHoopX: number | null = null,
   ) {
     this.facing = initialFacing;
     this.initialFacing = initialFacing;
@@ -125,6 +132,7 @@ export class RagdollController {
     this.heldTime = 0;
     this.currentSpeed = 0;
     this.facing = this.initialFacing;
+    this.shotSpreadScale = 1;
     this.setArmMotorsEnabled(false);
   }
 
@@ -356,6 +364,32 @@ export class RagdollController {
     }
   }
 
+  /**
+   * Goyangan arah/tenaga dari jarak horizontal pelempar ke ring lawan.
+   * Kurva smoothstep (bukan if bertingkat), lalu dikalikan keadaan fisik yang
+   * sudah ada: berlari, melompat, dan didorong.
+   */
+  private getShotSpread(distance: number): { angleRad: number; power: number } {
+    const S = CONFIG.shotSpread;
+    const t = clamp((distance - S.curveStart) / (S.curveEnd - S.curveStart), 0, 1);
+    const curve = t * t * (3 - 2 * t);
+    const baseDeg = Math.min(S.nearDeg + (S.farDeg - S.nearDeg) * curve, S.maxDeg);
+    const basePower = Math.min(baseDeg * S.powerPerDeg, S.maxPower);
+
+    const speed = Math.abs(this.ragdoll.torso.getLinearVelocity().x);
+    const run = clamp(speed / CONFIG.move.maxSpeed, 0, 1);
+    const push = clamp(
+      (speed - CONFIG.move.maxSpeed) / Math.max(0.01, S.pushSpeed - CONFIG.move.maxSpeed),
+      0,
+      1,
+    );
+    let motion = 1 + run * (S.runFactor - 1) + push * (S.pushedFactor - 1);
+    if (!this.ragdoll.isGrounded()) motion *= S.airFactor;
+
+    const scale = motion * this.shotSpreadScale;
+    return { angleRad: baseDeg * scale * DEG, power: basePower * scale };
+  }
+
   private throwBall(target: AimTarget): void {
     if (!this.ball.isHeldBy(this)) return;
 
@@ -383,9 +417,21 @@ export class RagdollController {
       }
     }
 
+    // Goyangan acak jarak + keadaan fisik. Fisika yang menentukan masuk/tidak.
+    const hoopX = this.opponentHoopX ?? target.x;
+    const throwerX = this.ragdoll.torso.getPosition().x;
+    const spread = this.getShotSpread(Math.abs(throwerX - hoopX));
+    const angle = (Math.random() * 2 - 1) * spread.angleRad;
+    const power = (Math.random() * 2 - 1) * spread.power;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const jitteredX = dirX * cos - dirY * sin;
+    const jitteredY = dirX * sin + dirY * cos;
+    const finalSpeed = Math.max(1, speed * (1 + power));
+
     this.ball.recordThrow(this.team);
     this.ball.release(this);
-    this.ball.body.setLinearVelocity(Vec2(dirX * speed, dirY * speed));
+    this.ball.body.setLinearVelocity(Vec2(jitteredX * finalSpeed, jitteredY * finalSpeed));
     this.ball.body.setAngularVelocity(A.throwSpin);
     this.ball.body.setAwake(true);
 

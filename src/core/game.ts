@@ -71,8 +71,20 @@ export class Game {
     };
 
     this.controllers = {
-      a: new RagdollController(this.ragdolls.a, this.ball, 'a', CONFIG.teams.a.facing),
-      b: new RagdollController(this.ragdolls.b, this.ball, 'b', CONFIG.teams.b.facing),
+      a: new RagdollController(
+        this.ragdolls.a,
+        this.ball,
+        'a',
+        CONFIG.teams.a.facing,
+        this.rightHoop.rimCenter.x,
+      ),
+      b: new RagdollController(
+        this.ragdolls.b,
+        this.ball,
+        'b',
+        CONFIG.teams.b.facing,
+        this.leftHoop.rimCenter.x,
+      ),
     };
 
     this.renderer = new Renderer(canvas);
@@ -132,6 +144,8 @@ export class Game {
       );
     } else {
       this.aiController = null;
+      // Mode 2 pemain: pemain B memakai goyangan dasar, bukan skala bot terakhir.
+      this.controllers.b.shotSpreadScale = 1;
     }
   }
 
