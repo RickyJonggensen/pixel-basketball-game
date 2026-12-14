@@ -3,6 +3,8 @@ import { Match } from '../gameplay/match';
 import { Ball } from '../physics/ball';
 import { Hoop } from '../physics/hoop';
 import { Ragdoll } from '../physics/ragdoll';
+import { AIController } from '../gameplay/ai';
+import { AIDifficulty, GameMode, SceneState } from '../gameplay/modes';
 import {
   AimTarget,
   ControllerInput,
@@ -21,8 +23,8 @@ import { Input } from './input';
 const TEAMS: readonly TeamId[] = ['a', 'b'];
 
 /**
- * Loop utama: fixed timestep + akumulator, render dengan interpolasi.
- * Mengatur dua ragdoll, bola, dua ring, skor, timer, reset posisi, jump ball.
+ * Loop utama game lengkap dengan Scene (Menu, Countdown, Match, Result)
+ * dan dukungan Mode VS AI serta 2 Pemain Lokal.
  */
 export class Game {
   private readonly physics = new PhysicsWorld();
@@ -34,6 +36,13 @@ export class Game {
   private readonly match = new Match();
   private readonly input = new Input(window);
   private readonly renderer: Renderer;
+
+  // Scene state & options
+  private scene: SceneState = 'menu';
+  private mode: GameMode = 'vs_ai';
+  private difficulty: AIDifficulty = 'normal';
+  private aiController: AIController | null = null;
+  private countdownTimer = 3.0;
 
   private accumulator = 0;
   private lastTime: number | null = null;
@@ -73,37 +82,57 @@ export class Game {
     };
     this.previousBallView = this.captureBallView();
 
-    // Hook dev untuk pengukuran/simulasi gerak jalan otomatis (perintah prompt).
-    (this as unknown as { simulateWalkTest?: (team: TeamId, direction: number, seconds: number) => { startX: number; endX: number; elapsed: number; speed: number } }).simulateWalkTest = (team: TeamId, direction: number, seconds: number) => {
-      this.resetPositions();
-      const ragdoll = this.ragdolls[team];
-      const startX = ragdoll.torso.getPosition().x;
-      const startTime = this.elapsed;
-      const targetTime = startTime + seconds;
+    this.setupAI();
+    this.setupMenuMouseListener(canvas);
+  }
 
-      while (this.elapsed < targetTime) {
-        const input: ControllerInput = {
-          direction,
-          jumpPressed: false,
-          armHeld: false,
-          armReleased: false,
-        };
-        this.controllers[team].update(CONFIG.physics.fixedDt, input, { x: 16, y: 5 });
-        this.ball.update(CONFIG.physics.fixedDt);
-        this.physics.step();
-        this.elapsed += CONFIG.physics.fixedDt;
+  private setupMenuMouseListener(canvas: HTMLCanvasElement): void {
+    canvas.addEventListener('click', (event) => {
+      if (this.scene !== 'menu') return;
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = CONFIG.canvas.width / rect.width;
+      const scaleY = CONFIG.canvas.height / rect.height;
+      const x = (event.clientX - rect.left) * scaleX;
+      const y = (event.clientY - rect.top) * scaleY;
+
+      const W = CONFIG.canvas.width;
+      const H = CONFIG.canvas.height;
+      const boxW = 420;
+      const boxH = 50;
+      const boxX = (W - boxW) / 2;
+      const modeY = H * 0.42;
+      const diffY = H * 0.53;
+
+      // Klik Kotak Mode
+      if (x >= boxX && x <= boxX + boxW && y >= modeY && y <= modeY + boxH) {
+        this.mode = this.mode === 'vs_ai' ? 'pvp' : 'vs_ai';
+        this.setupAI();
       }
 
-      const endX = ragdoll.torso.getPosition().x;
-      const actualElapsed = this.elapsed - startTime;
-      const distance = Math.abs(endX - startX);
-      return {
-        startX,
-        endX,
-        elapsed: actualElapsed,
-        speed: distance / actualElapsed,
-      };
-    };
+      // Klik Kotak Difficulty (jika vs_ai)
+      if (this.mode === 'vs_ai' && x >= boxX && x <= boxX + boxW && y >= diffY && y <= diffY + boxH) {
+        if (this.difficulty === 'easy') this.difficulty = 'normal';
+        else if (this.difficulty === 'normal') this.difficulty = 'hard';
+        else this.difficulty = 'easy';
+        this.setupAI();
+      }
+    });
+  }
+
+  private setupAI(): void {
+    if (this.mode === 'vs_ai') {
+      this.aiController = new AIController(
+        this.ragdolls.b,
+        this.controllers.b,
+        this.ball,
+        this.rightHoop,
+        this.leftHoop,
+        'b',
+        this.difficulty,
+      );
+    } else {
+      this.aiController = null;
+    }
   }
 
   start(): void {
@@ -136,7 +165,6 @@ export class Game {
       steps += 1;
     }
 
-    // Jika frame sangat lambat, buang sisa akumulasi agar tidak menumpuk.
     if (steps === CONFIG.physics.maxStepsPerFrame) this.accumulator = 0;
 
     const alpha = Math.min(1, this.accumulator / CONFIG.physics.fixedDt);
@@ -150,19 +178,47 @@ export class Game {
       time: this.elapsed,
     });
 
-    // Jangan buang input jika frame ini belum sempat menjalankan satu step.
     if (steps > 0) this.input.endFrame();
 
     requestAnimationFrame(this.frame);
   };
 
   private step(): void {
+    // Global restart or return to menu
     if (this.input.consumeGlobal('reset')) {
-      this.restartMatch();
+      if (this.scene === 'match' || this.scene === 'result') {
+        this.scene = 'menu';
+      }
       return;
     }
 
-    if (this.match.state === 'over') return;
+    if (this.scene === 'menu') {
+      this.handleMenuInput();
+      return;
+    }
+
+    if (this.scene === 'countdown') {
+      this.countdownTimer -= CONFIG.physics.fixedDt;
+      if (this.countdownTimer <= 0) {
+        this.scene = 'match';
+        this.match.reset();
+        this.resetPositions();
+      }
+      return;
+    }
+
+    if (this.scene === 'result') {
+      if (this.input.consume('a', 'jump') || this.input.consume('a', 'arm') || this.input.consumeGlobal('reset')) {
+        this.scene = 'menu';
+      }
+      return;
+    }
+
+    // Match Scene
+    if (this.match.state === 'over') {
+      this.scene = 'result';
+      return;
+    }
 
     if (this.match.state === 'scored') {
       this.match.tick(CONFIG.physics.fixedDt);
@@ -171,7 +227,7 @@ export class Game {
     }
 
     const inputA = this.readPlayer('a');
-    const inputB = this.readPlayer('b');
+    const inputB = this.readPlayerOrAI('b');
 
     this.controllers.a.update(CONFIG.physics.fixedDt, inputA, this.targetFor('a'));
     this.controllers.b.update(CONFIG.physics.fixedDt, inputB, this.targetFor('b'));
@@ -191,6 +247,37 @@ export class Game {
     this.trackStuckBall(CONFIG.physics.fixedDt);
   }
 
+  private handleMenuInput(): void {
+    // Ubah mode/difficulty via panah atas/bawah/kiri/kanan atau W/S
+    if (this.input.consume('a', 'jump') || this.input.isDown('a', 'left') || this.input.isDown('a', 'right')) {
+      // Toggle mode atau difficulty
+      if (this.input.consume('a', 'jump')) {
+        this.mode = this.mode === 'vs_ai' ? 'pvp' : 'vs_ai';
+        this.setupAI();
+      } else {
+        if (this.mode === 'vs_ai') {
+          if (this.difficulty === 'easy') this.difficulty = 'normal';
+          else if (this.difficulty === 'normal') this.difficulty = 'hard';
+          else this.difficulty = 'easy';
+          this.setupAI();
+        }
+      }
+    }
+
+    // Hanya Enter atau Space untuk MULAI
+    if (this.input.isDown('a', 'arm') || this.input.isDown('b', 'arm')) {
+      this.startCountdown();
+    }
+  }
+
+  private startCountdown(): void {
+    this.scene = 'countdown';
+    this.countdownTimer = 3.0;
+    this.match.reset();
+    this.resetPositions();
+    if (this.aiController) this.aiController.reset();
+  }
+
   private readPlayer(team: TeamId): ControllerInput {
     const held = this.input.isDown(team, 'arm');
     const released = this.previousArm[team] && !held;
@@ -208,7 +295,21 @@ export class Game {
     };
   }
 
+  private readPlayerOrAI(team: TeamId): ControllerInput {
+    if (team === 'b' && this.mode === 'vs_ai' && this.aiController) {
+      const aiInput = this.aiController.update(CONFIG.physics.fixedDt);
+      const held = aiInput.armHeld;
+      this.previousArm[team] = held;
+      return aiInput;
+    }
+    return this.readPlayer(team);
+  }
+
   private targetFor(team: TeamId): AimTarget {
+    if (team === 'b' && this.mode === 'vs_ai' && this.aiController) {
+      return this.aiController.getAimTarget();
+    }
+
     const hoop = team === 'a' ? this.rightHoop : this.leftHoop;
     return { x: hoop.rimCenter.x, y: hoop.rimCenter.y };
   }
@@ -262,11 +363,6 @@ export class Game {
     this.previousBallView = this.captureBallView();
   }
 
-  private restartMatch(): void {
-    this.match.reset();
-    this.resetPositions();
-  }
-
   private resetPositions(): void {
     for (const team of TEAMS) {
       this.ragdolls[team].reset();
@@ -276,6 +372,7 @@ export class Game {
     this.leftHoop.reset();
     this.rightHoop.reset();
     this.stuckTimer = 0;
+    if (this.aiController) this.aiController.reset();
 
     this.previousViews = {
       a: this.captureViews('a'),
@@ -328,6 +425,10 @@ export class Game {
       lastPoints: this.match.lastPoints,
       winner: this.match.winner,
       fps: this.fps,
+      scene: this.scene,
+      mode: this.mode,
+      difficulty: this.difficulty,
+      countdownValue: Math.ceil(this.countdownTimer),
     };
   }
 

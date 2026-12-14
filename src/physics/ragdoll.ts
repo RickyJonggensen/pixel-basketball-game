@@ -236,6 +236,11 @@ export class Ragdoll {
     });
   }
 
+  isFallen(): boolean {
+    const angle = Math.abs(this.torso.getAngle());
+    return angle > CONFIG.ragdoll.torso.fallenAngleRad;
+  }
+
   isGrounded(): boolean {
     for (let contact: Contact | null = this.world.getContactList(); contact; contact = contact.getNext()) {
       if (!contact.isTouching()) continue;

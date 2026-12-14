@@ -1,5 +1,6 @@
 import { CONFIG, TeamId } from '../config';
 import { MatchState } from '../gameplay/match';
+import { AIDifficulty, GameMode, SceneState } from '../gameplay/modes';
 
 export interface HudData {
   scoreA: number;
@@ -10,6 +11,10 @@ export interface HudData {
   lastPoints: number;
   winner: TeamId | null;
   fps: number;
+  scene: SceneState;
+  mode: GameMode;
+  difficulty: AIDifficulty;
+  countdownValue: number;
 }
 
 function roundRect(
@@ -50,17 +55,26 @@ function formatTime(seconds: number): string {
 }
 
 /**
- * HUD pertandingan (Bahasa Inggris, target CrazyGames).
- * Skor besar di atas, timer di tengah, banner skor, overlay hasil.
+ * HUD pertandingan dan Scene Manager (Menu, Countdown, Match, Result).
  */
 export function drawHud(ctx: CanvasRenderingContext2D, data: HudData): void {
   const W = CONFIG.canvas.width;
   const H = CONFIG.canvas.height;
   const margin = CONFIG.render.hudMargin;
 
+  if (data.scene === 'menu') {
+    drawMenuOverlay(ctx, data, W, H);
+    return;
+  }
+
+  if (data.scene === 'countdown') {
+    drawScoreboard(ctx, data, W);
+    drawCountdownOverlay(ctx, data, W, H);
+    return;
+  }
+
   drawScoreboard(ctx, data, W);
 
-  // FPS / debug kecil.
   if (CONFIG.render.showDebugHud) {
     ctx.font = CONFIG.render.hudFont;
     ctx.textAlign = 'right';
@@ -71,9 +85,89 @@ export function drawHud(ctx: CanvasRenderingContext2D, data: HudData): void {
   }
 
   drawBanner(ctx, data, W, H);
-  drawControls(ctx, W, H, margin);
+  drawControls(ctx, W, H, margin, data.mode);
 
-  if (data.state === 'over') drawResultOverlay(ctx, data, W, H);
+  if (data.scene === 'result' || data.state === 'over') {
+    drawResultOverlay(ctx, data, W, H);
+  }
+}
+
+function drawMenuOverlay(
+  ctx: CanvasRenderingContext2D,
+  data: HudData,
+  width: number,
+  height: number,
+): void {
+  ctx.fillStyle = CONFIG.render.overlayFill;
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.font = CONFIG.render.overlayTitleFont;
+  ctx.fillStyle = CONFIG.render.chargeFill;
+  ctx.fillText('RAGDOLL HOOPS', width / 2, height * 0.24);
+
+  ctx.font = CONFIG.render.overlayFont;
+  ctx.fillStyle = CONFIG.render.text;
+  ctx.fillText('2D Physics Basketball', width / 2, height * 0.32);
+
+  const modeText = data.mode === 'vs_ai' ? '< MODE: 1P VS AI >' : '< MODE: 2 PLAYERS LOCAL >';
+  const diffText = data.mode === 'vs_ai' ? `< DIFFICULTY: ${data.difficulty.toUpperCase()} >` : '';
+
+  // Mode Box
+  const boxW = 420;
+  const boxH = 50;
+  const boxX = (width - boxW) / 2;
+  const modeY = height * 0.42;
+
+  roundRect(ctx, boxX, modeY, boxW, boxH, 8);
+  ctx.fillStyle = CONFIG.render.panelFill;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = CONFIG.render.scoreBlue;
+  ctx.stroke();
+
+  ctx.font = CONFIG.render.titleFont;
+  ctx.fillStyle = CONFIG.render.text;
+  ctx.fillText(modeText, width / 2, modeY + boxH / 2);
+
+  // Difficulty Box (jika VS AI)
+  const diffY = height * 0.53;
+  if (diffText) {
+    roundRect(ctx, boxX, diffY, boxW, boxH, 8);
+    ctx.fillStyle = CONFIG.render.panelFill;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = CONFIG.render.scoreRed;
+    ctx.stroke();
+
+    ctx.font = CONFIG.render.titleFont;
+    ctx.fillStyle = CONFIG.render.chargeFill;
+    ctx.fillText(diffText, width / 2, diffY + boxH / 2);
+  }
+
+  ctx.font = CONFIG.render.overlayFont;
+  ctx.fillStyle = CONFIG.render.textMuted;
+  ctx.fillText('Use Arrow Keys / Click boxes to change Mode & Difficulty', width / 2, height * 0.68);
+
+  ctx.font = 'bold 16px monospace';
+  ctx.fillStyle = CONFIG.render.chargeFill;
+  ctx.fillText('Press Enter or Space to START', width / 2, height * 0.77);
+}
+
+function drawCountdownOverlay(
+  ctx: CanvasRenderingContext2D,
+  data: HudData,
+  width: number,
+  height: number,
+): void {
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.font = 'bold 72px monospace';
+  ctx.fillStyle = CONFIG.render.chargeFill;
+  ctx.fillText(String(data.countdownValue), width / 2, height / 2);
 }
 
 function drawScoreboard(
@@ -192,6 +286,7 @@ function drawControls(
   width: number,
   height: number,
   margin: number,
+  mode: GameMode,
 ): void {
   ctx.textBaseline = 'bottom';
   ctx.font = CONFIG.render.hudSmallFont;
@@ -201,16 +296,12 @@ function drawControls(
   ctx.fillText('P1  A / D move   W jump   S / Space arm', margin, height - margin);
 
   ctx.textAlign = 'right';
-  ctx.fillText(
-    'P2  Left / Right move   Up jump   Down / Enter arm',
-    width - margin,
-    height - margin,
-  );
+  const p2Text = mode === 'vs_ai' ? 'CPU (AI Active)' : 'P2  Left / Right move   Up jump   Down / Enter arm';
+  ctx.fillText(p2Text, width - margin, height - margin);
 
-  // Petunjuk utama di bawah scoreboard agar tidak menutupi kaki pemain.
   ctx.textAlign = 'center';
   ctx.fillText(
-    'Hold ARM near the ball to grab and charge - release to shoot    R restart',
+    'Hold ARM near the ball to grab and charge - release to shoot    R menu/restart',
     width / 2,
     margin + 76,
   );
@@ -246,7 +337,7 @@ function drawResultOverlay(
   ctx.font = CONFIG.render.overlayFont;
   ctx.fillStyle = CONFIG.render.textMuted;
   ctx.fillText(
-    `${data.scoreA} - ${data.scoreB}     Press R to play again`,
+    `${data.scoreA} - ${data.scoreB}     Press Jump or R for Menu`,
     width / 2,
     height * 0.64,
   );

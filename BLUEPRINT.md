@@ -399,6 +399,7 @@ dan catat penyebab & solusinya di PROGRESS.md.
 | 2026-12-13 | 2 poin normal; 3 poin jika origin lempar ≥ 7.5 m dari ring | aturan jarak jauh sederhana sesuai BLUEPRINT 7.2 |
 | 2026-12-13 | Golden Basket: skor berikutnya langsung menang | aturan seri blueprint, tanpa timer tambahan |
 | 2026-12-13 | Tuning gerak jalan ragdoll | Menambahkan `CONFIG.move` (`maxSpeed: 4.5`, `accelTime: 0.4`, `decelTime: 0.15`) dengan rampa kecepatan horizontal halus di `ragdollController` untuk mencapai target 4 detik dari ujung ke tengah lapangan. |
+| 2026-12-13 | State `SHOOT` AI bersifat komit, dengan hysteresis jarak dan cooldown setelah lepas | Mencegah pelepasan probabilistik per tick pada charge rendah, re-grab langsung, dan pembatalan charge oleh transisi state; watchdog tetap berlaku di luar `SHOOT`. |
 
 (Agent: tambahkan baris baru setiap membuat keputusan penting.)
 

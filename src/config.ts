@@ -20,6 +20,44 @@ export const CONFIG = {
     maxFrameDelta: 0.25,
     maxStepsPerFrame: 10,
   },
+  ai: {
+    /** Rentang tembakan fleksibel; latch maksimum baru dibuka di luar max + hysteresis. */
+    shootMinDistance: 1.6,
+    shootMaxDistance: 12.5,
+    shootDistanceHysteresis: 1.2,
+    /** Target charge dihitung dari lintasan, lalu dibatasi rentang ini. */
+    shootMinCharge: 0.2,
+    shootMaxCharge: 1,
+    /** Cegah grab/release berulang pada tick setelah tembakan. */
+    shootCooldown: 0.35,
+    /** Saat terlalu dekat ring: mundur sedikit dan/atau lompat sambil menembak. */
+    tooCloseBackoff: 1.2,
+    tooCloseJumpChance: 0.5,
+    easy: {
+      reactionTime: 0.35,
+      repositionSpeed: 3.2,
+      mistakeChance: 0.25,
+      reachRadius: 2.2,
+      shootAimErrorDeg: 5,
+      shootChargeError: 0.15,
+    },
+    normal: {
+      reactionTime: 0.2,
+      repositionSpeed: 4.2,
+      mistakeChance: 0.1,
+      reachRadius: 2.5,
+      shootAimErrorDeg: 2,
+      shootChargeError: 0.06,
+    },
+    hard: {
+      reactionTime: 0.08,
+      repositionSpeed: 4.8,
+      mistakeChance: 0.02,
+      reachRadius: 2.8,
+      shootAimErrorDeg: 0,
+      shootChargeError: 0,
+    },
+  },
   world: {
     width: 32, // 960 / 30
     height: 18, // 540 / 30
@@ -155,10 +193,12 @@ export const CONFIG = {
       holdAngularDamping: 0.9,
       /** Menahan arm lebih lama = lemparan lebih kuat (dibatasi). */
       chargeMaxTime: 0.7,
+      /** Batas maksimum charge AI sebelum tembakan dipaksa lepas. */
+      aiMaxChargeTime: 1.0,
       throwMinSpeed: 8,
       throwMaxSpeed: 18,
       /** Sudut masuk bola ke ring (derajat, di bawah horizontal). */
-      entryAngleDeg: 55,
+      entryAngleDeg: 60,
       throwSpin: -14,
       /** Bola tidak menabrak karakter sesaat setelah dilepas (hindari limb). */
       throwClearTime: 0.2,

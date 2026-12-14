@@ -95,6 +95,28 @@ export class RagdollController {
     return clamp(this.heldTime / CONFIG.ragdoll.arm.chargeMaxTime, 0, 1);
   }
 
+  /**
+   * Estimasi charge 0..1 untuk mencapai target dengan model lintasan yang sama
+   * dipakai throwBall. Null berarti target di luar jangkauan model saat ini.
+   */
+  getShotChargeForTarget(target: AimTarget): number | null {
+    const A = CONFIG.ragdoll.arm;
+    const origin = this.ball.getPosition();
+    const dx = Math.abs(target.x - origin.x);
+    const dy = target.y - origin.y;
+    const launch = requiredLaunch(dx, dy, A.entryAngleDeg * DEG);
+    if (!launch) return null;
+
+    const required = Math.hypot(launch.vx, launch.vy);
+    if (required > A.throwMaxSpeed) return null;
+
+    return clamp(
+      (required - A.throwMinSpeed) / (A.throwMaxSpeed - A.throwMinSpeed),
+      0,
+      1,
+    );
+  }
+
   reset(): void {
     this.phase = 0;
     this.timeSinceGrounded = 999;
