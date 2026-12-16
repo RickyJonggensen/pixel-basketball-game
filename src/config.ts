@@ -8,8 +8,41 @@ export type TeamId = 'a' | 'b';
  * Setengah-lebar goyangan arah tembakan (derajat) pada jarak dekat dan jauh.
  * Dipakai kurva smoothstep di CONFIG.shotSpread; fisika tetap menentukan masuk.
  */
-export const SHOT_SPREAD_NEAR = 2.0;
-export const SHOT_SPREAD_FAR = 10.0;
+export const SHOT_SPREAD_NEAR = 4.6;
+export const SHOT_SPREAD_FAR = 13.5;
+
+/**
+ * Rentang kecepatan lemparan dari charge 0..1 (m/s).
+ * Charge penuh di dekat ring harus bisa melambung sampai batas atas layar,
+ * sedangkan dari tengah lapangan tetap cukup jauh untuk mencapai ring lawan.
+ */
+export const SHOT_POWER_MIN = 8.0;
+export const SHOT_POWER_MAX = 19.5;
+
+/**
+ * Sensor skor sengaja lebih lebar dari lubang ring agar bola yang masuk
+ * "nyaris" tetap dihitung. Diskala terhadap radius lubang (setengah jarak
+ * antar tiang).
+ */
+export const RIM_SENSOR_WIDTH_SCALE = 1.4;
+
+/**
+ * Magnet ring: bola yang sedang turun dalam radius ini ditarik halus ke
+ * pusat lubang. Bukan jaminan masuk; bola masih bisa memantul keluar.
+ */
+export const RIM_MAGNET_RADIUS = 1.5;
+export const RIM_MAGNET_STRENGTH = 30;
+
+/** Restitusi rendah: bola lebih sering "nyangkut/muter" lalu jatuh. */
+export const RIM_RESTITUTION = 0.35;
+export const BACKBOARD_RESTITUTION = 0.5;
+
+/** Diameter bola ~0.72 dari celah dalam lubang ring (0.73 m vs 1.02 m). */
+export const BALL_RADIUS_PX = 11;
+
+/** Bot wajib sudah melepas tembakan dalam waktu ini saat memegang bola. */
+export const BALL_MAX_SPEED = 35;
+export const AI_SHOT_CLOCK = 2.5;
 
 export const CONFIG = {
   canvas: {
@@ -21,6 +54,8 @@ export const CONFIG = {
     pxPerMeter: 30,
     gravity: 10,
     fixedDt: 1 / 60,
+    /** Jumlah substep fisika per fixed step agar tabrakan dinding & bola super cepat tidak tembus. */
+    subSteps: 3,
     velocityIterations: 8,
     positionIterations: 3,
     /** Batas delta agar fisika tidak meledak saat tab kembali aktif. */
@@ -32,13 +67,16 @@ export const CONFIG = {
     nearDeg: SHOT_SPREAD_NEAR,
     farDeg: SHOT_SPREAD_FAR,
     /** Kurva halus: spread minimum di curveStart, maksimum di curveEnd (meter). */
-    curveStart: 2.5,
-    curveEnd: 13.5,
+    curveStart: 4.0,
+    curveEnd: 22.0,
     /** Goyangan tenaga (fraksi kecepatan) per derajat goyangan arah. */
-    powerPerDeg: 0.02,
+    powerPerDeg: 0.017,
     /** Batas atas agar tembakan jauh tetap mungkin masuk (bukan 0%). */
     maxDeg: 10,
     maxPower: 0.18,
+    /** Charge tinggi mengurangi goyangan (tembakan penuh tetap layak). */
+    fullChargeStart: 0.6,
+    fullChargeScale: 0.7,
     /** Pengali goyangan dari keadaan fisik gerak yang sudah ada. */
     runFactor: 1.6,
     airFactor: 1.35,
@@ -53,15 +91,32 @@ export const CONFIG = {
     },
   },
   ai: {
-    /** Rentang tembakan fleksibel; latch maksimum baru dibuka di luar max + hysteresis. */
+    /** Rentang tembakan fleksibel; tidak ada batas jarak yang memblokir. */
     shootMinDistance: 1.6,
-    shootMaxDistance: 12.5,
-    shootDistanceHysteresis: 1.2,
     /** Target charge dihitung dari lintasan, lalu dibatasi rentang ini. */
-    shootMinCharge: 0.2,
+    shootMinCharge: 0.05,
     shootMaxCharge: 1,
     /** Cegah grab/release berulang pada tick setelah tembakan. */
-    shootCooldown: 0.35,
+    shootCooldown: 1.0,
+    /** Shot clock: pelepasan tembakan wajib terjadi dalam waktu ini (detik). */
+    shotClock: AI_SHOT_CLOCK,
+    /** Jeda singkat memegang bola sebelum tembakan normal (bukan desperation). */
+    shotSetupTime: 0.5,
+    /** Jarak torso ideal (meter) untuk tembakan normal; di luar ini tetap
+     *  boleh menembak lewat shot clock, hanya akurasi yang turun. */
+    idealMinDistance: 2.5,
+    idealMaxDistance: 12.5,
+    /** Torso berhenti di jarak ini dari ring lawan saat ATTACK. */
+    attackHoldDistance: 3.5,
+    /** Toleransi vertikal untuk mendeteksi lawan menghalangi jalur ke ring. */
+    contestedLineToleranceY: 2.5,
+    /** Kecepatan dorongan (m/s) yang membuat bot langsung menembak. */
+    pushShotSpeed: 6.0,
+    /** Perpindahan mendadak (meter) dari titik pegang awal yang dianggap
+     *  "terdorong jauh" sehingga bot langsung melepas lob. */
+    pushDistanceDelta: 3.0,
+    /** Tambahan charge untuk lob tinggi saat terhalang/terdorong. */
+    lobChargeBonus: 0.25,
     /** Saat terlalu dekat ring: mundur sedikit dan/atau lompat sambil menembak. */
     tooCloseBackoff: 1.2,
     tooCloseJumpChance: 0.5,
@@ -87,9 +142,10 @@ export const CONFIG = {
   world: {
     width: 32, // 960 / 30
     height: 18, // 540 / 30
-    wallThickness: 0.5,
-    wallFriction: 0.6,
-    wallRestitution: 0.1,
+    wallThickness: 2.5,
+    wallHeight: 40,
+    wallFriction: 0.2,
+    wallRestitution: 0.88,
   },
   /** Konfigurasi gerak jalan (tuning ujung ke tengah). */
   move: {
@@ -221,25 +277,29 @@ export const CONFIG = {
       chargeMaxTime: 0.7,
       /** Batas maksimum charge AI sebelum tembakan dipaksa lepas. */
       aiMaxChargeTime: 1.0,
-      throwMinSpeed: 8,
-      throwMaxSpeed: 18,
+      /** Kekuatan lemparan absolut dari charge 0..1 (bukan clamp ke lintasan). */
+      shotPowerMin: SHOT_POWER_MIN,
+      shotPowerMax: SHOT_POWER_MAX,
       /** Sudut masuk bola ke ring (derajat, di bawah horizontal). */
       entryAngleDeg: 60,
       throwSpin: -14,
       /** Bola tidak menabrak karakter sesaat setelah dilepas (hindari limb). */
-      throwClearTime: 0.2,
+      throwClearTime: 0.6,
       /** 0 = mati, 1 = koreksi penuh ke ring lawan. */
       assistEnabled: true,
+      /** Fraksi goyangan yang dikoreksi aim assist (0..1). */
+      assistRecovery: 0.55,
     },
   },
   ball: {
-    radiusPx: 9,
+    radiusPx: BALL_RADIUS_PX,
     density: 1.1,
-    friction: 0.4,
-    restitution: 0.7,
-    /** Tanpa drag udara agar aim assist balistik tetap akurat. */
-    linearDamping: 0,
-    angularDamping: 0.15,
+    friction: 0.25,
+    restitution: 0.88,
+    /** Damping udara kecil + batas kecepatan maksimum agar bola tenang dan tidak tembus dinding. */
+    linearDamping: 0.15,
+    angularDamping: 0.2,
+    maxSpeed: BALL_MAX_SPEED,
     /** Jump ball di tengah lapangan. */
     spawnX: 16,
     spawnY: 9,
@@ -265,8 +325,8 @@ export const CONFIG = {
     /** Setengah lebar lubang ring. */
     rimRadius: 0.6,
     rimPostRadius: 0.09,
-    /** Sensor skor atas/bawah (BLUEPRINT 7.3). */
-    sensorHalfWidth: 0.5,
+    /** Sensor skor atas/bawah (BLUEPRINT 7.3), lebih lebar dari lubang ring. */
+    sensorWidthScale: RIM_SENSOR_WIDTH_SCALE,
     sensorHalfHeight: 0.18,
     sensorOffsetY: 0.6,
     /** Jendela waktu antara sensor atas dan bawah. */
@@ -274,10 +334,13 @@ export const CONFIG = {
     scoreCooldown: 0.5,
     netDepth: 0.55,
     netSegments: 4,
-    backboardFriction: 0.5,
-    backboardRestitution: 0.55,
-    rimFriction: 0.25,
-    rimRestitution: 0.6,
+    backboardFriction: 0.2,
+    backboardRestitution: BACKBOARD_RESTITUTION,
+    rimFriction: 0.2,
+    rimRestitution: RIM_RESTITUTION,
+    /** Magnet ring: hanya aktif saat bola turun di dalam radius ini. */
+    magnetRadius: RIM_MAGNET_RADIUS,
+    magnetStrength: RIM_MAGNET_STRENGTH,
     palette: {
       backboard: '#d7dde8',
       backboardStroke: '#0b1220',
@@ -291,6 +354,12 @@ export const CONFIG = {
     duration: 60,
     /** Jeda setelah skor sebelum posisi di-reset (BLUEPRINT 7.4). */
     resetDelay: 1.2,
+    /** Batas waktu Golden Basket. Tanpa skor -> hasil DRAW. */
+    otMaxTime: 45,
+    /** Anti-stuck OT: bola diam / pemain+bola menumpuk selama ini -> reset. */
+    otStuckTime: 4,
+    /** Radius torso kedua pemain (meter) yang dianggap menumpuk. */
+    otPileRadius: 1.8,
     scoreNormal: 2,
     scoreLong: 3,
     /** Jarak lempar minimal (meter) untuk 3 poin. */

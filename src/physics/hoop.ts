@@ -1,5 +1,6 @@
 import { Box, Circle, Contact, Vec2, World } from 'planck';
 import { CONFIG, TeamId } from '../config';
+import { Ball } from './ball';
 
 export type HoopSide = 'left' | 'right';
 type SensorLevel = 'upper' | 'lower';
@@ -114,6 +115,38 @@ export class Hoop {
     return true;
   }
 
+  /**
+   * Magnet ring: bola yang sedang turun di atas lubang ditarik halus ke
+   * pusatnya. Kekuatan melemah linear di tepi radius dan mati jika bola naik,
+   * sudah di bawah ring, atau sedang dipegang.
+   */
+  applyMagnet(ball: Ball, dt: number): void {
+    const H = CONFIG.hoop;
+    if (ball.isHeld()) return;
+
+    const body = ball.body;
+    const velocity = body.getLinearVelocity();
+    if (velocity.y >= 0) return;
+
+    const position = body.getPosition();
+    if (position.y < this.rimCenter.y) return;
+
+    const dx = this.rimCenter.x - position.x;
+    const dy = this.rimCenter.y - position.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance > H.magnetRadius || distance < 1e-3) return;
+
+    const falloff = 1 - distance / H.magnetRadius;
+    const accel = H.magnetStrength * falloff * dt;
+    body.setLinearVelocity(
+      Vec2(
+        velocity.x + (dx / distance) * accel,
+        velocity.y + (dy / distance) * accel,
+      ),
+    );
+    body.setAwake(true);
+  }
+
   reset(): void {
     this.upperTouching = false;
     this.lowerTouching = false;
@@ -219,7 +252,8 @@ export class Hoop {
     const H = CONFIG.hoop;
     const body = this.world.createBody({ type: 'static', position });
     body.setUserData({ kind: 'sensor' });
-    const fixture = body.createFixture(Box(H.sensorHalfWidth, H.sensorHalfHeight), {
+    const halfWidth = H.rimRadius * H.sensorWidthScale;
+    const fixture = body.createFixture(Box(halfWidth, H.sensorHalfHeight), {
       isSensor: true,
       // Sensor hanya perlu mendeteksi bola.
       filterCategoryBits: CONFIG.collision.categorySensor,

@@ -14,30 +14,34 @@ export class PhysicsWorld {
   }
 
   step(): void {
-    this.world.step(
-      CONFIG.physics.fixedDt,
-      CONFIG.physics.velocityIterations,
-      CONFIG.physics.positionIterations,
-    );
+    const subSteps = CONFIG.physics.subSteps ?? 1;
+    const subDt = CONFIG.physics.fixedDt / subSteps;
+    for (let i = 0; i < subSteps; i++) {
+      this.world.step(
+        subDt,
+        CONFIG.physics.velocityIterations,
+        CONFIG.physics.positionIterations,
+      );
+    }
   }
 
   private createStaticBounds(): void {
-    const { width, height, wallThickness: t } = CONFIG.world;
+    const { width, height, wallThickness: t, wallHeight, wallFriction, wallRestitution } = CONFIG.world;
 
     const addStaticBox = (x: number, y: number, halfWidth: number, halfHeight: number): void => {
       const body = this.world.createBody(Vec2(x, y));
       body.createFixture(Box(halfWidth, halfHeight), {
-        friction: CONFIG.world.wallFriction,
-        restitution: CONFIG.world.wallRestitution,
+        friction: wallFriction,
+        restitution: wallRestitution,
       });
     };
 
     const halfWidth = width / 2 + t;
-    const halfHeight = height / 2 + t;
+    const wallHalfHeight = wallHeight / 2;
 
     addStaticBox(width / 2, -t / 2, halfWidth, t / 2); // lantai
-    addStaticBox(width / 2, height + t / 2, halfWidth, t / 2); // plafon
-    addStaticBox(-t / 2, height / 2, t / 2, halfHeight); // dinding kiri
-    addStaticBox(width + t / 2, height / 2, t / 2, halfHeight); // dinding kanan
+    addStaticBox(width / 2, height + wallHalfHeight, halfWidth, wallHalfHeight); // plafon atas (sangat tinggi)
+    addStaticBox(-t / 2, height / 2, t / 2, wallHalfHeight); // dinding kiri (tebal & tinggi)
+    addStaticBox(width + t / 2, height / 2, t / 2, wallHalfHeight); // dinding kanan (tebal & tinggi)
   }
 }

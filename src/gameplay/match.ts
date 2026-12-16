@@ -13,9 +13,12 @@ export class Match {
   scoreA = 0;
   scoreB = 0;
   timeLeft: number = CONFIG.match.duration;
+  /** Sisa waktu Golden Basket; hanya berkurang saat state 'golden'. */
+  otTimeLeft: number = CONFIG.match.otMaxTime;
   state: MatchState = 'playing';
   lastScorer: TeamId | null = null;
   lastPoints = 0;
+  isOwnGoal = false;
   winner: TeamId | null = null;
 
   private pauseTimer = 0;
@@ -30,9 +33,11 @@ export class Match {
     this.scoreA = 0;
     this.scoreB = 0;
     this.timeLeft = CONFIG.match.duration;
+    this.otTimeLeft = CONFIG.match.otMaxTime;
     this.state = 'playing';
     this.lastScorer = null;
     this.lastPoints = 0;
+    this.isOwnGoal = false;
     this.winner = null;
     this.pauseTimer = 0;
     this.pendingAfterPause = 'playing';
@@ -49,6 +54,16 @@ export class Match {
       return;
     }
 
+    if (this.state === 'golden') {
+      // OT punya batas waktu sendiri; tanpa skor -> DRAW (winner null).
+      this.otTimeLeft = Math.max(0, this.otTimeLeft - dt);
+      if (this.otTimeLeft <= 0) {
+        this.state = 'over';
+        this.winner = null;
+      }
+      return;
+    }
+
     if (this.state !== 'playing') return;
 
     this.timeLeft = Math.max(0, this.timeLeft - dt);
@@ -56,6 +71,7 @@ export class Match {
 
     if (this.scoreA === this.scoreB) {
       this.state = 'golden';
+      this.otTimeLeft = CONFIG.match.otMaxTime;
       this.resetDue = true;
     } else {
       this.state = 'over';
@@ -63,7 +79,7 @@ export class Match {
     }
   }
 
-  registerScore(team: TeamId, points: number): void {
+  registerScore(team: TeamId, points: number, isOwnGoal = false): void {
     if (!this.active) return;
 
     const wasGolden = this.state === 'golden';
@@ -73,6 +89,7 @@ export class Match {
 
     this.lastScorer = team;
     this.lastPoints = points;
+    this.isOwnGoal = isOwnGoal;
     this.state = 'scored';
     this.pauseTimer = CONFIG.match.resetDelay;
 

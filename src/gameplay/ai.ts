@@ -17,8 +17,9 @@ function clamp(value: number, min: number, max: number): number {
 /**
  * AI State Machine (BLUEPRINT 8.1 + tembakan fleksibel):
  * - CHASE_BALL, ATTACK, SHOOT, DEFEND, RECOVER.
+ * - Tidak ada batas jarak yang memblokir tembakan: shot clock memaksa lepas,
+ *   dan jalur yang terhalang / dorongan keras memicu lob langsung.
  * - SHOOT memakai target charge dari jarak/tinggi ring, dengan timeout absolut.
- * - Hysteresis jarak mencegah keputusan tembak berubah di perbatasan jarak.
  * - Watchdog anti-stuck tetap aktif, tetapi tidak memotong SHOOT yang sah.
  */
 export class AIController {
@@ -30,7 +31,13 @@ export class AIController {
   private shootTimer = 0;
   private shotCooldownTimer = 0;
   private shotReleased = false;
-  private shootRangeLatched = false;
+  /** Lama bola terus dipegang; dipakai shot clock. */
+  private holdTimer = 0;
+  /** Jarak torso ke ring lawan saat bola mulai dipegang (deteksi terdorong jauh). */
+  private holdStartDistance = 0;
+  private wasHolding = false;
+  /** Tembakan paksa (shot clock / terhalang / terdorong) memakai lob lebih tinggi. */
+  private forceLob = false;
   private shotAimTarget: AimTarget | null = null;
   private shotChargeTarget = 0;
   private lastX = 0;
@@ -45,6 +52,8 @@ export class AIController {
     private readonly opponentHoop: Hoop,
     private readonly team: TeamId,
     private readonly difficulty: 'easy' | 'normal' | 'hard',
+    /** Torso lawan, untuk mendeteksi jalur tembakan yang terhalang. */
+    private readonly opponentRagdoll: Ragdoll | null = null,
   ) {
     // Bot memakai aturan jarak yang sama; kesulitan hanya menskalakan goyangan.
     this.controller.shotSpreadScale = CONFIG.shotSpread.difficultyScale[difficulty];
@@ -59,7 +68,10 @@ export class AIController {
     this.shootTimer = 0;
     this.shotCooldownTimer = 0;
     this.shotReleased = false;
-    this.shootRangeLatched = false;
+    this.holdTimer = 0;
+    this.holdStartDistance = 0;
+    this.wasHolding = false;
+    this.forceLob = false;
     this.shotAimTarget = null;
     this.shotChargeTarget = 0;
     this.lastX = this.ragdoll.torso.getPosition().x;
@@ -73,6 +85,7 @@ export class AIController {
     if (this.currentState === 'SHOOT' && this.shotAimTarget) {
       return this.shotAimTarget;
     }
+    // Selalu ring lawan, tidak pernah ring sendiri.
     return this.opponentHoop.rimCenter;
   }
 
@@ -81,6 +94,12 @@ export class AIController {
     const torsoPos = this.ragdoll.torso.getPosition();
     const ballPos = this.ball.getPosition();
     const isBallGrabbed = this.ball.isHeldBy(this.controller);
+
+    // Shot clock berjalan selama bola benar-benar dipegang.
+    this.holdTimer = isBallGrabbed ? this.holdTimer + dt : 0;
+    const distanceToRim = Math.abs(torsoPos.x - this.opponentHoop.rimCenter.x);
+    if (isBallGrabbed && !this.wasHolding) this.holdStartDistance = distanceToRim;
+    this.wasHolding = isBallGrabbed;
 
     // Watchdog anti-stuck: SHOOT sengaja dikecualikan agar charge tidak diputus.
     this.stateTimer += dt;
@@ -91,12 +110,10 @@ export class AIController {
         if (movedDist < 0.2 && !isBallGrabbed && this.currentState !== 'RECOVER') {
           this.currentState = 'CHASE_BALL';
           this.stateTimer = 0;
-          this.shootRangeLatched = false;
         }
         if (this.stateTimer >= 3.0) {
           this.currentState = 'CHASE_BALL';
           this.stateTimer = 0;
-          this.shootRangeLatched = false;
         }
       }
       this.lastX = torsoPos.x;
@@ -134,20 +151,13 @@ export class AIController {
       this.currentState = 'RECOVER';
     }
 
-    // Latch hanya untuk batas jauh: masuk <= max, baru terbuka di luar max + margin.
-    // Terlalu dekat tetap boleh SHOOT dan ditangani dengan mundur/lompat.
+    // Shot clock / jalur terhalang / terdorong jauh: tembak sekarang juga dari
+    // posisi mana pun. Tidak ada syarat jarak maksimum yang menahan.
     if (this.currentState === 'ATTACK' && isBallGrabbed) {
-      const distanceToOpponentRim = Math.abs(torsoPos.x - this.opponentHoop.rimCenter.x);
-      if (distanceToOpponentRim <= CONFIG.ai.shootMaxDistance) {
-        this.shootRangeLatched = true;
-      } else if (distanceToOpponentRim > CONFIG.ai.shootMaxDistance + CONFIG.ai.shootDistanceHysteresis) {
-        this.shootRangeLatched = false;
-      }
-
-      const directionToOpponent = this.opponentHoop.rimCenter.x >= torsoPos.x ? 1 : -1;
-      const facingOpponent = this.controller.facingDirection === directionToOpponent;
-      if (this.shootRangeLatched && facingOpponent) {
-        this.startShot();
+      if (this.shouldForceShot()) {
+        this.startShot(true);
+      } else if (this.shouldTakeNormalShot()) {
+        this.startShot(false);
       }
     }
 
@@ -178,15 +188,18 @@ export class AIController {
 
       case 'SHOOT':
         if (this.shotReleased) {
+          // Tetap di tempat selama follow-through: jangan mengejar bola yang
+          // baru dilepas (bisa menabrak/menangkap tembakan sendiri).
+          targetX = torsoPos.x;
           // Tetap di SHOOT selama cooldown: tidak boleh langsung grab lagi.
           this.shotCooldownTimer -= dt;
           if (this.shotCooldownTimer <= 0) {
             this.currentState = 'CHASE_BALL';
             this.stateTimer = 0;
-            this.shootRangeLatched = false;
             this.shotReleased = false;
             this.shotAimTarget = null;
             this.shotChargeTarget = 0;
+            this.forceLob = false;
             this.evaluateState();
           }
           break;
@@ -198,23 +211,19 @@ export class AIController {
           break;
         }
 
-        // Terdorong terlalu jauh: batalkan charge, lalu ATTACK mendekat lagi.
-        const shootDistance = Math.abs(ballPos.x - this.opponentHoop.rimCenter.x);
-        if (shootDistance > CONFIG.ai.shootMaxDistance + CONFIG.ai.shootDistanceHysteresis) {
-          this.cancelShot('ATTACK');
-          targetX = this.opponentHoop.rimCenter.x + (this.team === 'a' ? -2.0 : 2.0);
-          break;
-        }
-
         this.shootTimer += dt;
         armHeld = true;
         this.isHolding = true;
+
+        // Dorongan keras saat mencharge tetap boleh menaikkan lob.
+        const torsoSpeed = Math.abs(this.ragdoll.torso.getLinearVelocity().x);
+        if (torsoSpeed >= CONFIG.ai.pushShotSpeed) this.forceLob = true;
 
         // Perbarui aim dari posisi bola saat ini agar lemparan tetap presisi.
         this.shotAimTarget = this.makeShotAimTarget();
         this.shotChargeTarget = this.makeShotChargeTarget();
 
-        if (shootDistance < CONFIG.ai.shootMinDistance) {
+        if (Math.abs(ballPos.x - this.opponentHoop.rimCenter.x) < CONFIG.ai.shootMinDistance) {
           // Terlalu dekat/di bawah ring: mundur sedikit dan/atau lompat sambil charge.
           const awaySign = ballPos.x >= this.opponentHoop.rimCenter.x ? 1 : -1;
           targetX = this.opponentHoop.rimCenter.x + awaySign * CONFIG.ai.tooCloseBackoff;
@@ -239,8 +248,12 @@ export class AIController {
 
       case 'ATTACK':
         if (isBallGrabbed) {
-          // Bergerak mendekati ring LAWAN sambil mempertahankan pegangan bola.
-          targetX = this.opponentHoop.rimCenter.x + (this.team === 'a' ? -2.0 : 2.0);
+          // Bergerak ke jarak tembak yang nyaman dari ring LAWAN sambil
+          // mempertahankan pegangan bola.
+          const sideSign = this.team === 'a' ? -1 : 1;
+          targetX =
+            this.opponentHoop.rimCenter.x +
+            sideSign * CONFIG.ai.attackHoldDistance;
           armHeld = true;
           this.isHolding = true;
         } else {
@@ -295,7 +308,6 @@ export class AIController {
     if (this.ragdoll.isFallen()) {
       this.currentState = 'RECOVER';
       this.stateTimer = 0;
-      this.shootRangeLatched = false;
       return;
     }
 
@@ -303,7 +315,6 @@ export class AIController {
       if (this.currentState !== 'ATTACK') {
         this.currentState = 'ATTACK';
         this.stateTimer = 0;
-        this.shootRangeLatched = false;
       }
       return;
     }
@@ -313,7 +324,6 @@ export class AIController {
       if (this.currentState !== 'DEFEND') {
         this.currentState = 'DEFEND';
         this.stateTimer = 0;
-        this.shootRangeLatched = false;
       }
       return;
     }
@@ -321,16 +331,69 @@ export class AIController {
     if (this.currentState !== 'CHASE_BALL') {
       this.currentState = 'CHASE_BALL';
       this.stateTimer = 0;
-      this.shootRangeLatched = false;
     }
   }
 
-  private startShot(): void {
+  /**
+   * Kapan bot wajib menembak tanpa menunggu jarak ideal:
+   * - shot clock hampir habis (masih menyisakan waktu charge maksimum),
+   * - jalur ke ring terhalang lawan,
+   * - bot terdorong keras atau terdorong jauh dari titik pegang awal.
+   */
+  private shouldForceShot(): boolean {
+    const chargeTime = CONFIG.ragdoll.arm.aiMaxChargeTime;
+    const clockDeadline = Math.max(0, CONFIG.ai.shotClock - chargeTime);
+    if (this.holdTimer >= clockDeadline) return true;
+    if (this.isPathBlocked()) return true;
+    if (Math.abs(this.ragdoll.torso.getLinearVelocity().x) >= CONFIG.ai.pushShotSpeed) {
+      return true;
+    }
+    const distanceToRim = Math.abs(
+      this.ragdoll.torso.getPosition().x - this.opponentHoop.rimCenter.x,
+    );
+    return distanceToRim - this.holdStartDistance >= CONFIG.ai.pushDistanceDelta;
+  }
+
+  /** Tembakan normal: sudah cukup lama memegang dan berada di jarak ideal. */
+  private shouldTakeNormalShot(): boolean {
+    if (this.holdTimer < CONFIG.ai.shotSetupTime) return false;
+    const distanceToRim = Math.abs(
+      this.ragdoll.torso.getPosition().x - this.opponentHoop.rimCenter.x,
+    );
+    return (
+      distanceToRim >= CONFIG.ai.idealMinDistance &&
+      distanceToRim <= CONFIG.ai.idealMaxDistance
+    );
+  }
+
+  /** Ada lawan di antara torso bot dan ring lawan. */
+  private isPathBlocked(): boolean {
+    if (!this.opponentRagdoll) return false;
+
+    const rim = this.opponentHoop.rimCenter;
+    const self = this.ragdoll.torso.getPosition();
+    const opponent = this.opponentRagdoll.torso.getPosition();
+
+    const span = rim.x - self.x;
+    if (Math.abs(span) < 0.5) return false;
+
+    const t = (opponent.x - self.x) / span;
+    if (t <= 0.05 || t >= 0.95) return false;
+
+    const lineY = self.y + (rim.y - self.y) * t;
+    return Math.abs(opponent.y - lineY) <= CONFIG.ai.contestedLineToleranceY;
+  }
+
+  private startShot(forceLob = false): void {
     this.currentState = 'SHOOT';
     this.stateTimer = 0;
     this.shootTimer = 0;
     this.shotCooldownTimer = 0;
     this.shotReleased = false;
+    this.forceLob = forceLob;
+    // Charge yang terkumpul saat ATTACK tidak boleh membuat tembakan langsung
+    // penuh; mulai dari nol agar target charge benar-benar dihormati.
+    this.controller.resetCharge();
     this.shotAimTarget = this.makeShotAimTarget();
     this.shotChargeTarget = this.makeShotChargeTarget();
   }
@@ -344,8 +407,9 @@ export class AIController {
   private makeShotChargeTarget(): number {
     const base = this.controller.getShotChargeForTarget(this.shotAimTarget!)
       ?? CONFIG.ai.shootMaxCharge;
+    const bonus = this.forceLob ? CONFIG.ai.lobChargeBonus : 0;
 
-    return clamp(base, CONFIG.ai.shootMinCharge, CONFIG.ai.shootMaxCharge);
+    return clamp(base + bonus, CONFIG.ai.shootMinCharge, CONFIG.ai.shootMaxCharge);
   }
 
   private cancelShot(nextState: AIState): void {
@@ -354,9 +418,9 @@ export class AIController {
     this.shootTimer = 0;
     this.shotCooldownTimer = 0;
     this.shotReleased = false;
-    this.shootRangeLatched = false;
     this.shotAimTarget = null;
     this.shotChargeTarget = 0;
+    this.forceLob = false;
     this.isHolding = false;
   }
 }

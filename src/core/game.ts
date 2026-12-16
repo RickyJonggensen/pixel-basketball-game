@@ -1,5 +1,6 @@
 import { CONFIG, TeamId } from '../config';
 import { Match } from '../gameplay/match';
+import { classifyOvertimeStuck } from '../gameplay/overtime';
 import { Ball } from '../physics/ball';
 import { Hoop } from '../physics/hoop';
 import { Ragdoll } from '../physics/ragdoll';
@@ -50,6 +51,8 @@ export class Game {
   private previousBallView: BodyView;
   private previousArm: Record<TeamId, boolean> = { a: false, b: false };
   private stuckTimer = 0;
+  private otStillTimer = 0;
+  private otPileTimer = 0;
   private elapsed = 0;
   private fps = 60;
   private frameCount = 0;
@@ -141,6 +144,7 @@ export class Game {
         this.leftHoop,
         'b',
         this.difficulty,
+        this.ragdolls.a,
       );
     } else {
       this.aiController = null;
@@ -222,8 +226,15 @@ export class Game {
     }
 
     if (this.scene === 'result') {
-      if (this.input.consume('a', 'jump') || this.input.consume('a', 'arm') || this.input.consumeGlobal('reset')) {
-        this.scene = 'menu';
+      // Tawarkan main ulang: Jump/ARM (pemain mana pun) langsung mulai
+      // hitungan baru, R ke menu.
+      if (
+        this.input.consume('a', 'jump') ||
+        this.input.consume('a', 'arm') ||
+        this.input.consume('b', 'jump') ||
+        this.input.consume('b', 'arm')
+      ) {
+        this.startCountdown();
       }
       return;
     }
@@ -246,9 +257,25 @@ export class Game {
     this.controllers.a.update(CONFIG.physics.fixedDt, inputA, this.targetFor('a'));
     this.controllers.b.update(CONFIG.physics.fixedDt, inputB, this.targetFor('b'));
 
+    // Magnet ring: bantu bola yang turun masuk lubang (pemain dan bot).
+    this.applyRimMagnets();
+
     this.ball.update(CONFIG.physics.fixedDt);
     this.physics.step();
     this.elapsed += CONFIG.physics.fixedDt;
+
+    // Jaring pengaman batas arena: jika bola keluar batas (kiri, kanan, bawah, atau jauh di atas),
+    // respawn di tengah dengan jump ball (berlaku juga di Golden Basket / match).
+    const ballPos = this.ball.getPosition();
+    if (
+      ballPos.x < -3 ||
+      ballPos.x > CONFIG.world.width + 3 ||
+      ballPos.y < -3 ||
+      ballPos.y > CONFIG.world.height + 5
+    ) {
+      this.resetJumpBall();
+      return;
+    }
 
     for (const hoop of [this.leftHoop, this.rightHoop]) {
       hoop.update(CONFIG.physics.fixedDt);
@@ -258,7 +285,13 @@ export class Game {
     this.match.tick(CONFIG.physics.fixedDt);
     if (this.match.consumeResetDue()) this.resetPositions();
 
-    this.trackStuckBall(CONFIG.physics.fixedDt);
+    // Di Golden Basket, aturan anti-stuck OT menggantikan reset bola biasa
+    // agar pemain juga dikembalikan ke spawn (bukan hanya bolanya).
+    if (this.match.state === 'golden') {
+      this.trackOvertimeStuck(CONFIG.physics.fixedDt);
+    } else {
+      this.trackStuckBall(CONFIG.physics.fixedDt);
+    }
   }
 
   private handleMenuInput(): void {
@@ -330,9 +363,14 @@ export class Game {
 
   private handleScore(hoop: Hoop): void {
     const record = this.ball.lastThrow;
-    const fromScorer = record?.team === hoop.scoringTeam;
+    const throwerTeam = record?.team ?? null;
+    const isOwnGoal = throwerTeam !== null && throwerTeam !== hoop.scoringTeam;
+
+    // Gol bunuh diri: masuk ring sendiri -> poin untuk LAWAN pemilik ring (hoop.scoringTeam).
+    const awardingTeam = hoop.scoringTeam;
+
     const distance =
-      record && fromScorer
+      record && throwerTeam !== null
         ? Math.hypot(record.x - hoop.rimCenter.x, record.y - hoop.rimCenter.y)
         : 0;
     const points =
@@ -340,7 +378,14 @@ export class Game {
         ? CONFIG.match.scoreLong
         : CONFIG.match.scoreNormal;
 
-    this.match.registerScore(hoop.scoringTeam, points);
+    this.match.registerScore(awardingTeam, points, isOwnGoal);
+  }
+
+  private applyRimMagnets(): void {
+    if (!this.ball.isFree()) return;
+    for (const hoop of [this.leftHoop, this.rightHoop]) {
+      hoop.applyMagnet(this.ball, CONFIG.physics.fixedDt);
+    }
   }
 
   private trackStuckBall(dt: number): void {
@@ -377,6 +422,34 @@ export class Game {
     this.previousBallView = this.captureBallView();
   }
 
+  /**
+   * Anti-stuck khusus Golden Basket: bola diam atau tumpukan pemain+bola
+   * selama `CONFIG.match.otStuckTime` -> jump ball di tengah dan pemain
+   * didorong kembali ke posisi awal.
+   */
+  private trackOvertimeStuck(dt: number): void {
+    const ballPosition = this.ball.getPosition();
+    const kind = classifyOvertimeStuck({
+      ballHeld: this.ball.isHeld(),
+      ballSpeed: this.ball.body.getLinearVelocity().length(),
+      ball: { x: ballPosition.x, y: ballPosition.y },
+      torsos: [
+        this.ragdolls.a.torso.getPosition(),
+        this.ragdolls.b.torso.getPosition(),
+      ],
+    });
+
+    this.otStillTimer = kind === 'still' ? this.otStillTimer + dt : 0;
+    this.otPileTimer = kind === 'pile' ? this.otPileTimer + dt : 0;
+
+    if (
+      this.otStillTimer >= CONFIG.match.otStuckTime ||
+      this.otPileTimer >= CONFIG.match.otStuckTime
+    ) {
+      this.resetPositions();
+    }
+  }
+
   private resetPositions(): void {
     for (const team of TEAMS) {
       this.ragdolls[team].reset();
@@ -386,6 +459,8 @@ export class Game {
     this.leftHoop.reset();
     this.rightHoop.reset();
     this.stuckTimer = 0;
+    this.otStillTimer = 0;
+    this.otPileTimer = 0;
     if (this.aiController) this.aiController.reset();
 
     this.previousViews = {
@@ -434,9 +509,11 @@ export class Game {
       scoreA: this.match.scoreA,
       scoreB: this.match.scoreB,
       timeLeft: this.match.timeLeft,
+      otTimeLeft: this.match.otTimeLeft,
       state: this.match.state,
       lastScorer: this.match.lastScorer,
       lastPoints: this.match.lastPoints,
+      isOwnGoal: this.match.isOwnGoal,
       winner: this.match.winner,
       fps: this.fps,
       scene: this.scene,

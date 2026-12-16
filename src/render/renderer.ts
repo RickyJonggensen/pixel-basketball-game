@@ -342,7 +342,7 @@ export class Renderer {
   private drawSensors(hoop: Hoop): void {
     const ctx = this.ctx;
     const H = CONFIG.hoop;
-    const halfW = H.sensorHalfWidth * CONFIG.physics.pxPerMeter;
+    const halfW = H.rimRadius * H.sensorWidthScale * CONFIG.physics.pxPerMeter;
     const halfH = H.sensorHalfHeight * CONFIG.physics.pxPerMeter;
 
     ctx.fillStyle = CONFIG.render.sensorDebug;

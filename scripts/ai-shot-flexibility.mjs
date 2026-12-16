@@ -1,9 +1,11 @@
 import { createServer } from 'vite';
 
 /**
- * Headless verification for flexible AI shooting:
- * - 5 distance cases per difficulty (near/medium/far/max + pushed away).
- * - 20 scored/unscored attempts per difficulty for a rough success rate.
+ * Headless verification for flexible AI shooting + shot clock.
+ *
+ * 1. SHOT CLOCK: near/medium/far/beyond-center, blocked path, dan bot yang
+ *    terdorong jauh. Semua harus melepas bola dalam AI_SHOT_CLOCK.
+ * 2. MAKE RATES: 100 tembakan bot (kesulitan normal) di 4 jarak yang sama.
  *
  * Usage: node scripts/ai-shot-flexibility.mjs
  */
@@ -47,16 +49,21 @@ try {
   ]);
 
   const dt = CONFIG.physics.fixedDt;
-  const idleInput = { direction: 0, jumpPressed: false, armHeld: false, armReleased: false };
+  const idleInput = {
+    direction: 0,
+    jumpPressed: false,
+    armHeld: false,
+    armReleased: false,
+  };
+  const difficulties = ['easy', 'normal', 'hard'];
   const distanceCases = [
-    { label: 'near', offset: 2.5 },
-    { label: 'medium', offset: 5.5 },
+    { label: 'near', offset: 3.5 },
+    { label: 'medium', offset: 6.5 },
     { label: 'far', offset: 9.5 },
-    { label: 'max', offset: 12.5 },
-    { label: 'pushed_away', offset: 7.5, pushAfter: 0.25, pushDx: 7 },
+    { label: 'beyond_center', offset: 13.5 },
   ];
 
-  function createScenario(difficulty, offset) {
+  function createScenario(difficulty, offset, options = {}) {
     const physics = new PhysicsWorld();
     const ball = new Ball(physics.world);
     const leftHoop = new Hoop(physics.world, 'left');
@@ -71,7 +78,26 @@ try {
       ball,
       'b',
       CONFIG.teams.b.facing,
+      leftHoop.rimCenter.x,
     );
+
+    let opponentRagdoll = null;
+    let opponentController = null;
+    if (options.blocked) {
+      opponentRagdoll = new Ragdoll(physics.world, {
+        spawnX: leftHoop.rimCenter.x + offset / 2,
+        groupIndex: CONFIG.teams.a.groupIndex,
+        palette: CONFIG.teams.a.palette,
+      });
+      opponentController = new RagdollController(
+        opponentRagdoll,
+        ball,
+        'a',
+        CONFIG.teams.a.facing,
+        rightHoop.rimCenter.x,
+      );
+    }
+
     const ai = new AIController(
       ragdollB,
       controllerB,
@@ -80,207 +106,204 @@ try {
       leftHoop,
       'b',
       difficulty,
+      opponentRagdoll,
     );
 
+    // Berdiri stabil dulu agar tembakan diukur dari kondisi ideal (grounded).
+    for (let step = 0; step < 30; step += 1) {
+      controllerB.update(dt, idleInput, leftHoop.rimCenter);
+      if (opponentController) opponentController.update(dt, idleInput, rightHoop.rimCenter);
+      ball.update(dt);
+      physics.step();
+      leftHoop.update(dt);
+      rightHoop.update(dt);
+    }
+
     const facing = CONFIG.teams.b.facing;
-    const handPart = ragdollB.parts.find((part) => part.name === (facing < 0 ? 'lowerArmL' : 'lowerArmR'));
+    const handPart = ragdollB.parts.find(
+      (part) => part.name === (facing < 0 ? 'lowerArmL' : 'lowerArmR'),
+    );
     if (!handPart) throw new Error('Scenario hand part not found');
     const hand = handPart.body.getPosition();
     ball.body.setTransform({ x: hand.x + facing * 0.1, y: hand.y }, 0);
     ball.body.setLinearVelocity({ x: 0, y: 0 });
+    ball.body.setAwake(true);
 
-    // Harness-only controlled start: the ball is already held and charge is zero.
+    // Harness-only controlled start: bola sudah dipegang, charge nol.
     if (!ball.tryGrab(controllerB)) throw new Error('Scenario ball could not be grabbed');
     controllerB.holding = true;
     controllerB.heldTime = 0;
 
     ai.reset();
-    ai.shootRangeLatched = true;
     ai.currentState = 'ATTACK';
 
-    return { physics, ball, leftHoop, rightHoop, ragdollB, controllerB, ai };
+    return {
+      physics,
+      ball,
+      leftHoop,
+      rightHoop,
+      ragdollB,
+      controllerB,
+      ai,
+      opponentRagdoll,
+    };
   }
 
   function pushScenario(scenario, dx) {
     for (const part of scenario.ragdollB.parts) {
       const position = part.body.getPosition();
-      part.body.setTransform({ x: position.x + dx, y: position.y }, part.body.getAngle());
+      part.body.setTransform(
+        { x: position.x + dx, y: position.y },
+        part.body.getAngle(),
+      );
       part.body.setLinearVelocity({ x: 0, y: 0 });
       part.body.setAwake(true);
     }
     const ballPosition = scenario.ball.body.getPosition();
-    scenario.ball.body.setTransform({ x: ballPosition.x + dx, y: ballPosition.y }, scenario.ball.body.getAngle());
+    scenario.ball.body.setTransform(
+      { x: ballPosition.x + dx, y: ballPosition.y },
+      scenario.ball.body.getAngle(),
+    );
     scenario.ball.body.setLinearVelocity({ x: 0, y: 0 });
     scenario.ball.body.setAwake(true);
   }
 
-  function runDistanceCase(difficulty, difficultyIndex, testCase, caseIndex) {
+  function stepWorld(scenario) {
+    const input = scenario.ai.update(dt);
+    scenario.controllerB.update(dt, input, scenario.ai.getAimTarget());
+    scenario.leftHoop.applyMagnet(scenario.ball, dt);
+    scenario.rightHoop.applyMagnet(scenario.ball, dt);
+    scenario.ball.update(dt);
+    scenario.physics.step();
+    scenario.leftHoop.update(dt);
+    scenario.rightHoop.update(dt);
+    return input;
+  }
+
+  /** Satu skenario shot clock: ukur waktu dari bola mulai dipegang. */
+  function runClockCase(difficulty, difficultyIndex, testCase, caseIndex) {
     const seed = 4200 + difficultyIndex * 100 + caseIndex;
     Math.random = seededRandom(seed);
-    const scenario = createScenario(difficulty, testCase.offset);
-    const {
-      physics,
-      ball,
-      leftHoop,
-      rightHoop,
-      ai,
-    } = scenario;
+    const scenario = createScenario(difficulty, testCase.offset, testCase);
 
-    let shotStart = null;
+    const maxTime = 8;
     let pushed = false;
-    let canceled = 0;
-    let shootEntries = 0;
-    const releaseDurations = [];
-    let previousState = ai.currentState;
-    const maxTime = testCase.pushAfter ? 15 : 4;
+    let released = false;
+    let duration = null;
+    let forcedLob = false;
 
     for (let step = 0; step < maxTime * 60; step += 1) {
       const time = (step + 1) * dt;
 
       if (
-        testCase.pushAfter &&
+        testCase.pushAfter !== undefined &&
         !pushed &&
-        previousState === 'SHOOT' &&
-        shotStart !== null &&
-        time - shotStart >= testCase.pushAfter
+        time >= testCase.pushAfter
       ) {
-        pushScenario(scenario, testCase.pushDx);
+        pushScenario(scenario, testCase.pushDistance);
         pushed = true;
       }
 
-      const input = ai.update(dt);
-      scenario.controllerB.update(dt, input, ai.getAimTarget());
-      ball.update(dt);
-      physics.step();
-      leftHoop.update(dt);
-      rightHoop.update(dt);
+      const input = stepWorld(scenario);
 
-      const state = ai.currentState;
-      if (state === 'SHOOT' && previousState !== 'SHOOT') {
-        shotStart = time;
-        shootEntries += 1;
-      }
-      if (state !== 'SHOOT' && previousState === 'SHOOT' && shotStart !== null) {
-        canceled += 1;
-        shotStart = null;
-      }
-
-      if (process.env.AI_SHOT_DEBUG === '1' && difficulty === 'normal' && testCase.label === 'medium' && step < 40) {
-        console.log(
-          `debug t=${time.toFixed(2)} state=${state} prev=${previousState} shotStart=${shotStart} arm=${input.armHeld} rel=${input.armReleased} grabbed=${ball.isHeldBy(scenario.controllerB)} charge=${scenario.controllerB.charge01.toFixed(2)} x=${scenario.ragdollB.torso.getPosition().x.toFixed(2)} ballX=${ball.getPosition().x.toFixed(2)}`,
-        );
-      }
-
-      if (input.armReleased && shotStart !== null) {
-        releaseDurations.push(time - shotStart);
-        shotStart = null;
+      if (input.armReleased) {
+        released = true;
+        duration = time;
+        forcedLob = scenario.ai.forceLob === true;
         break;
       }
-
-      previousState = state;
     }
 
-    const maxDuration = releaseDurations.length > 0 ? Math.max(...releaseDurations) : null;
     return {
       label: testCase.label,
-      released: releaseDurations.length > 0,
-      duration: maxDuration,
-      shootEntries,
-      canceled,
+      released,
+      duration,
+      forcedLob,
     };
   }
 
-  function runSuccessAttempt(difficulty, difficultyIndex, attemptIndex) {
-    const seed = 9100 + difficultyIndex * 1000 + attemptIndex;
+  /** Satu tembakan bot dari jarak tetap (mulai langsung di state SHOOT). */
+  function runMakeAttempt(difficulty, difficultyIndex, testCase, caseIndex, attemptIndex) {
+    const seed = 73000 + difficultyIndex * 1000 + caseIndex * 100 + attemptIndex;
     Math.random = seededRandom(seed);
-    const offset = 3 + Math.random() * 9;
-    const scenario = createScenario(difficulty, offset);
-    const {
-      physics,
-      ball,
-      leftHoop,
-      rightHoop,
-      ai,
-    } = scenario;
+    const scenario = createScenario(difficulty, testCase.offset);
+    scenario.ai.startShot(false);
 
+    const maxTime = 6;
     let released = false;
     let scored = false;
-    let shotStart = null;
     let releaseTime = null;
-    let duration = null;
-    let previousState = ai.currentState;
-    const maxTime = 6;
+    let aimOk = true;
 
     for (let step = 0; step < maxTime * 60; step += 1) {
       const time = (step + 1) * dt;
+      const input = stepWorld(scenario);
 
-      const input = released ? idleInput : ai.update(dt);
-      scenario.controllerB.update(dt, input, ai.getAimTarget());
-      ball.update(dt);
-      physics.step();
-      leftHoop.update(dt);
-      rightHoop.update(dt);
-
-      const state = ai.currentState;
-      if (state === 'SHOOT' && previousState !== 'SHOOT') shotStart = time;
-
-      if (!released && input.armReleased && shotStart !== null) {
-        released = true;
-        releaseTime = time;
-        duration = time - shotStart;
+      // Bot harus selalu membidik ring lawan (kiri), bukan ring sendiri.
+      if (Math.abs(scenario.ai.getAimTarget().x - scenario.leftHoop.rimCenter.x) > 0.05) {
+        aimOk = false;
       }
 
-      if (released && leftHoop.consumeScore()) {
+      if (input.armReleased && !released) {
+        released = true;
+        releaseTime = time;
+      }
+      if (scenario.leftHoop.consumeScore()) {
         scored = true;
         break;
       }
-
-      if (!released && time >= 2.5) break;
-      if (released && releaseTime !== null && time - releaseTime >= 4) break;
-
-      previousState = state;
+      if (released && time - releaseTime >= 4) break;
     }
 
-    return { released, scored, duration };
+    return { released, scored, aimOk };
   }
 
-  console.log('AI SHOOT FLEXIBILITY — distance cases');
-  const allDistanceResults = [];
-  for (const [difficultyIndex, difficulty] of ['easy', 'normal', 'hard'].entries()) {
-    const results = distanceCases.map((testCase, caseIndex) =>
-      runDistanceCase(difficulty, difficultyIndex, testCase, caseIndex));
-    allDistanceResults.push({ difficulty, results });
-    const durations = results.map((result) =>
-      `${result.label}=${result.released ? `${result.duration.toFixed(2)}s` : 'NO_RELEASE'}`).join(', ');
-    console.log(`${difficulty.toUpperCase()}: ${durations}`);
-  }
-
-  const distanceFailures = allDistanceResults.flatMap(({ difficulty, results }) =>
-    results.filter((result) => !result.released).map((result) => `${difficulty}/${result.label}`));
-  const maxObservedDuration = Math.max(
-    ...allDistanceResults.flatMap(({ results }) => results.map((result) => result.duration ?? 0)),
-  );
-  const timeoutLimit = CONFIG.ragdoll.arm.aiMaxChargeTime;
-  const allWithinTimeout = distanceFailures.length === 0 && maxObservedDuration <= timeoutLimit + dt * 2;
+  console.log('AI SHOT CLOCK — release time from first hold');
   console.log(
-    `DISTANCE SUMMARY: released=${distanceFailures.length === 0 ? 'ALL' : 'FAILED'}, maxDuration=${maxObservedDuration.toFixed(2)}s, limit=${timeoutLimit.toFixed(2)}s${distanceFailures.length > 0 ? `, failures=[${distanceFailures.join(', ')}]` : ''}`,
+    `shotClock=${CONFIG.ai.shotClock.toFixed(2)}s, aiMaxChargeTime=${CONFIG.ragdoll.arm.aiMaxChargeTime.toFixed(2)}s\n`,
   );
 
-  console.log('AI SHOOT SUCCESS — 20 attempts per difficulty');
-  for (const [difficultyIndex, difficulty] of ['easy', 'normal', 'hard'].entries()) {
-    const attempts = Array.from({ length: 20 }, (_, attemptIndex) =>
-      runSuccessAttempt(difficulty, difficultyIndex, attemptIndex));
-    const releasedCount = attempts.filter((attempt) => attempt.released).length;
-    const scoredCount = attempts.filter((attempt) => attempt.scored).length;
-    const maxDuration = Math.max(...attempts.map((attempt) => attempt.duration ?? 0));
+  let clockFailures = 0;
+  const clockCases = [
+    ...distanceCases,
+    { label: 'blocked', offset: 6.5, blocked: true },
+    { label: 'pushed_far', offset: 6.5, pushAfter: 0.1, pushDistance: 7 },
+  ];
+
+  for (const [difficultyIndex, difficulty] of difficulties.entries()) {
+    const parts = [];
+    for (const [caseIndex, testCase] of clockCases.entries()) {
+      const result = runClockCase(difficulty, difficultyIndex, testCase, caseIndex);
+      const ok =
+        result.released && result.duration <= CONFIG.ai.shotClock + dt * 2;
+      if (!ok) clockFailures += 1;
+      const label = `${testCase.label}=${result.released ? `${result.duration.toFixed(2)}s` : 'NO_RELEASE'}${result.forcedLob ? '(lob)' : ''}${ok ? '' : ' OUT'}`;
+      parts.push(label);
+    }
+    console.log(`${difficulty.toUpperCase()}: ${parts.join(', ')}`);
+  }
+
+  console.log('\nAI MAKE RATES — normal difficulty, 100 shots per distance');
+  let makeFailures = 0;
+  for (const [caseIndex, testCase] of distanceCases.entries()) {
+    const attempts = Array.from({ length: 100 }, (_, attemptIndex) =>
+      runMakeAttempt('normal', 1, testCase, caseIndex, attemptIndex),
+    );
+    const released = attempts.filter((attempt) => attempt.released).length;
+    const made = attempts.filter((attempt) => attempt.scored).length;
+    const aims = attempts.filter((attempt) => attempt.aimOk).length;
+    if (released < 100 || aims < 100) makeFailures += 1;
     console.log(
-      `${difficulty.toUpperCase()}: released=${releasedCount}/20, scored=${scoredCount}/20 (${Math.round((scoredCount / 20) * 100)}%), maxShotDuration=${maxDuration.toFixed(2)}s`,
+      `${testCase.label.padEnd(14)} ${((made / 100) * 100).toFixed(0).padStart(3)}% (${made}/100) ` +
+        `released=${released}/100 aimOpponentRing=${aims}/100 offset=${testCase.offset.toFixed(1)}m`,
     );
   }
 
-  if (!allWithinTimeout) {
+  if (clockFailures > 0 || makeFailures > 0) {
     process.exitCode = 1;
-    console.error('FAIL: a distance case did not release within the absolute charge timeout.');
+    console.error(
+      `\nFAIL: clockFailures=${clockFailures}, makeRateFailures=${makeFailures}`,
+    );
   }
 } finally {
   await server.close();

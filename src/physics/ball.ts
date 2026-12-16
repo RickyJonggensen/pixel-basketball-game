@@ -93,8 +93,15 @@ export class Ball {
     return true;
   }
 
-  /** Dipanggil tiap fixed step: pulihkan collision setelah jeda lempar. */
+  /** Dipanggil tiap fixed step: pulihkan collision setelah jeda lempar, serta batasi max speed. */
   update(dt: number): void {
+    const v = this.body.getLinearVelocity();
+    const speed = v.length();
+    const maxSpeed = CONFIG.ball.maxSpeed;
+    if (speed > maxSpeed) {
+      this.body.setLinearVelocity(Vec2((v.x / speed) * maxSpeed, (v.y / speed) * maxSpeed));
+    }
+
     if (this.clearTimer <= 0) return;
     this.clearTimer -= dt;
     if (this.clearTimer <= 0 && this.holder === null) {

@@ -397,10 +397,18 @@ dan catat penyebab & solusinya di PROGRESS.md.
 | 2026-12-13 | Aim assist balistik dengan sudut masuk 55°, charge menskalakan power | hasil lemparan konsisten; fallback 65° jika target tak terjangkau |
 | 2026-12-13 | Bola non-collide dengan karakter saat dipegang dan 0.2 s setelah dilepas | cegah jitter dan bola menabrak lengan pelempar |
 | 2026-12-13 | 2 poin normal; 3 poin jika origin lempar ≥ 7.5 m dari ring | aturan jarak jauh sederhana sesuai BLUEPRINT 7.2 |
-| 2026-12-13 | Golden Basket: skor berikutnya langsung menang | aturan seri blueprint, tanpa timer tambahan |
+| 2026-12-13 | Golden Basket: skor berikutnya langsung menang (direvisi 2026-12-15: ditambah batas waktu OT) | aturan seri blueprint |
 | 2026-12-13 | Tuning gerak jalan ragdoll | Menambahkan `CONFIG.move` (`maxSpeed: 4.5`, `accelTime: 0.4`, `decelTime: 0.15`) dengan rampa kecepatan horizontal halus di `ragdollController` untuk mencapai target 4 detik dari ujung ke tengah lapangan. |
 | 2026-12-13 | State `SHOOT` AI bersifat komit, dengan hysteresis jarak dan cooldown setelah lepas | Mencegah pelepasan probabilistik per tick pada charge rendah, re-grab langsung, dan pembatalan charge oleh transisi state; watchdog tetap berlaku di luar `SHOOT`. |
 | 2026-12-14 | Penalti akurasi tembakan berbasis jarak dipusatkan di `RagdollController.throwBall` (smoothstep + power spread, cap `maxDeg`/`maxPower`) | Pemain dan bot memakai aturan sama; kesulitan hanya menskalakan goyangan dan fisika tetap menentukan skor. |
+| 2026-12-14 | Bola lebih membal (`restitution: 0.88`), damping & max speed bola disetel, serta fitur gol bunuh diri dengan teks khusus | Membuat permainan lebih dinamis, mencegah bola kabur/tembus dinding, dan menangani skor ring sendiri untuk lawan. |
+| 2026-12-15 | Atap fisik 11.5 m dihapus | Atap memantulkan lob tinggi secara tidak wajar; cukup plafon dunia di tepi atas canvas (18 m) sebagai batas |
+| 2026-12-15 | OT dibatasi `match.otMaxTime = 45` s; skor pertama menang, tanpa skor = DRAW (`winner = null`) + tawaran replay | Tanpa jam, Golden Basket bisa menggantung selamanya karena `Match.tick` berhenti di state `golden` |
+| 2026-12-15 | Anti-stuck OT: bola diam/tertahan atau tumpukan pemain+bola > 4 s memicu reset posisi dan dorongan lepas | Menghindari OT yang macet karena bola terjepit di badan atau sudut |
+| 2026-12-15 | Dinding tebal 2.5 m & tinggi 40 m, substeps fisika (3 per frame), `BALL_MAX_SPEED`, dan jaring pengaman respawn bola otomatis jika keluar batas arena | Mencegah bug bola tembus dinding lalu hilang pada kecepatan tinggi |
+| 2026-12-15 | Model tenaga absolut `SHOT_POWER_MIN/MAX` (8.0–19.5 m/s) menggantikan clamp ke busur `requiredLaunch`; solver `requiredLaunch` mengompensasi linear damping dan `throwClearTime = 0.3` | Lob dekat charge penuh harus bisa mencapai atas layar, tembakan tengah lapangan tetap sampai ring lawan, dan bola tidak menabrak limb pelempar |
+| 2026-12-15 | Sensor skor ring dilebarkan ke `1.4 × rimRadius` (1.68 m), magnet ring hanya saat bola turun, restitusi rim/papan diturunkan ke 0.35/0.5, bola radius 11 px, aim assist 0.55 dan spread 4.6–13.5° | Membuat tembakan lebih mudah tanpa menjamin masuk: sensor menangkap bola nyaris, magnet halus membantu bola turun, dan bola besar tetap jelas lebih kecil dari lubang |
+| 2026-12-15 | Bot memakai shot clock 2.5 s + tembakan normal setelah 0.5 s di jarak ideal 2.5–12.5 m; lob langsung saat jalur terhalang/terdorong jauh; tidak ada gate jarak maksimum; follow-through 1.0 s dan `throwClearTime = 0.6` | Menghilangkan kebiasaan bot menahan bola tanpa menembak dari jarak jauh, mencegah bot menabrak/menangkap tembakannya sendiri, dan tetap memaksa pelepasan dari posisi mana pun |
 
 (Agent: tambahkan baris baru setiap membuat keputusan penting.)
 

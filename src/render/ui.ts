@@ -6,9 +6,11 @@ export interface HudData {
   scoreA: number;
   scoreB: number;
   timeLeft: number;
+  otTimeLeft: number;
   state: MatchState;
   lastScorer: TeamId | null;
   lastPoints: number;
+  isOwnGoal?: boolean;
   winner: TeamId | null;
   fps: number;
   scene: SceneState;
@@ -225,7 +227,7 @@ function drawScoreboard(
   ctx.font = CONFIG.render.hudScoreFont;
   ctx.fillStyle = data.state === 'golden' ? CONFIG.render.chargeFill : CONFIG.render.timer;
   ctx.fillText(
-    data.state === 'golden' ? 'OT' : formatTime(data.timeLeft),
+    data.state === 'golden' ? `OT ${formatTime(data.otTimeLeft)}` : formatTime(data.timeLeft),
     timerX + timerWidth / 2,
     y + 39,
   );
@@ -243,11 +245,11 @@ function drawBanner(
 
   if (data.state === 'scored' && data.lastScorer) {
     title = `${teamName(data.lastScorer)} SCORES  +${data.lastPoints}`;
-    subtitle = 'Positions reset...';
+    subtitle = data.isOwnGoal ? 'OWN GOAL!' : 'Positions reset...';
     color = teamColor(data.lastScorer);
   } else if (data.state === 'golden') {
     title = 'GOLDEN BASKET';
-    subtitle = 'Next score wins';
+    subtitle = `First score wins · ${formatTime(data.otTimeLeft)} left`;
     color = CONFIG.render.chargeFill;
   }
 
@@ -319,26 +321,31 @@ function drawResultOverlay(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  const title = data.winner ? 'FULL TIME' : 'TIME UP';
+  const title = data.winner ? 'FULL TIME' : 'OVERTIME OVER';
   ctx.font = CONFIG.render.overlayTitleFont;
   ctx.fillStyle = CONFIG.render.text;
-  ctx.fillText(title, width / 2, height * 0.4);
+  ctx.fillText(title, width / 2, height * 0.38);
 
   if (data.winner) {
     ctx.font = CONFIG.render.bannerFont;
     ctx.fillStyle = teamColor(data.winner);
-    ctx.fillText(`${teamName(data.winner)} WINS!`, width / 2, height * 0.52);
+    ctx.fillText(`${teamName(data.winner)} WINS!`, width / 2, height * 0.5);
   } else {
     ctx.font = CONFIG.render.bannerFont;
     ctx.fillStyle = CONFIG.render.chargeFill;
-    ctx.fillText('DRAW', width / 2, height * 0.52);
+    ctx.fillText('DRAW', width / 2, height * 0.5);
+
+    ctx.font = CONFIG.render.overlayFont;
+    ctx.fillStyle = CONFIG.render.textMuted;
+    ctx.fillText('No score in overtime', width / 2, height * 0.59);
   }
 
   ctx.font = CONFIG.render.overlayFont;
   ctx.fillStyle = CONFIG.render.textMuted;
+  ctx.fillText(`${data.scoreA} - ${data.scoreB}`, width / 2, height * 0.67);
   ctx.fillText(
-    `${data.scoreA} - ${data.scoreB}     Press Jump or R for Menu`,
+    'Press Jump / Enter to Play Again    R = Menu',
     width / 2,
-    height * 0.64,
+    height * 0.75,
   );
 }

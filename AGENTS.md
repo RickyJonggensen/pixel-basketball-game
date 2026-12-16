@@ -3,6 +3,9 @@
 Game basket 2D ragdoll ("Ragdoll Hoops"): Vite + TypeScript + Canvas 2D + planck.js.
 Status repo: **Fase 3 selesai** — Fase 1–3 sudah ada; lihat `PROGRESS.md` untuk status terbaru.
 
+# Tool Efficiency
+- Always prioritize using the `execute` tool (Code Mode) to run script logic, read multiple files in parallel, and combine operations in a single turn.
+
 # Efisiensi Request (Wajib)
 - Baca file target secara utuh dalam satu kali pemanggilan read jika ukurannya di bawah 500 baris (jangan dicicil per 50-100 baris).
 - Gabungkan semua perubahan kode pada satu file ke dalam SATU kali pemanggilan edit atau write, jangan dicicil baris demi baris.

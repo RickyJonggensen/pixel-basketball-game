@@ -29,10 +29,11 @@ export interface AimTarget {
 }
 
 /**
- * Kecepatan awal agar bola melewati target dengan sudut masuk tertentu
- * (turun ke ring). Dipakai aim assist; null jika target tidak terjangkau.
+ * Kecepatan awal tanpa drag agar bola melewati target dengan sudut masuk
+ * tertentu (turun ke ring). Ini titik awal solver; fisika bola memakai
+ * damping udara sehingga solusinya dikoreksi di `requiredLaunch`.
  */
-function requiredLaunch(
+function ballisticLaunch(
   dx: number,
   dy: number,
   entryAngleRad: number,
@@ -49,6 +50,131 @@ function requiredLaunch(
   if (vy <= 0) return null;
 
   return { vx, vy };
+}
+
+/**
+ * Simulasi diskret satu busur dengan linear damping bola (urutan integrasi
+ * planck: redam kecepatan -> gravitasi -> posisi). Mengembalikan titik saat
+ * bola turun melewati ketinggian target beserta kemiringan turunnya.
+ */
+function simulateCrossing(
+  vx: number,
+  vy: number,
+  targetDy: number,
+): { x: number; descentSlope: number } | null {
+  const g = CONFIG.physics.gravity;
+  const damping = CONFIG.ball.linearDamping;
+  const dt = CONFIG.physics.fixedDt;
+  const dampingFactor = 1 / (1 + damping * dt);
+
+  let x = 0;
+  let y = 0;
+  let velX = vx;
+  let velY = vy;
+
+  for (let step = 0; step < 600; step += 1) {
+    velX *= dampingFactor;
+    velY *= dampingFactor;
+    velY -= g * dt;
+
+    const previousX = x;
+    const previousY = y;
+    x += velX * dt;
+    y += velY * dt;
+
+    if (velY < 0 && previousY > targetDy && y <= targetDy) {
+      const span = previousY - y;
+      const t = span > 1e-6 ? (previousY - targetDy) / span : 1;
+      return {
+        x: previousX + (x - previousX) * t,
+        descentSlope: -velY / Math.max(1e-6, Math.abs(velX)),
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Kecepatan awal agar bola melewati target dengan sudut masuk tertentu,
+ * sudah dikompensasi linear damping bola. Tanpa kompensasi, tembakan jauh
+ * jatuh pendek karena kecepatan horizontal/vertikal terus berkurang.
+ */
+function requiredLaunch(
+  dx: number,
+  dy: number,
+  entryAngleRad: number,
+): { vx: number; vy: number } | null {
+  const base = ballisticLaunch(dx, dy, entryAngleRad);
+  if (!base) return null;
+
+  const A = CONFIG.ragdoll.arm;
+  const baseSpeed = Math.hypot(base.vx, base.vy);
+  if (baseSpeed > A.shotPowerMax * 2) return null;
+  if (CONFIG.ball.linearDamping <= 0) return base;
+
+  const crossingAt = (
+    angle: number,
+    speed: number,
+  ): { x: number; descentSlope: number } | null =>
+    simulateCrossing(Math.cos(angle) * speed, Math.sin(angle) * speed, dy);
+
+  // Untuk sudut tetap, jarak horizontal naik monoton terhadap kecepatan.
+  // Cari kecepatan dengan bisection agar busur turun tepat di dx.
+  const solveSpeed = (
+    angle: number,
+  ): { speed: number; crossing: { x: number; descentSlope: number } } | null => {
+    let low = 0;
+    let high = baseSpeed * 2;
+    let highCrossing = crossingAt(angle, high);
+    let guard = 0;
+    while ((!highCrossing || highCrossing.x < dx) && guard < 8) {
+      low = high;
+      high *= 1.5;
+      highCrossing = crossingAt(angle, high);
+      guard += 1;
+    }
+    if (!highCrossing) return null;
+
+    let bestCrossing = highCrossing;
+    for (let i = 0; i < 14; i += 1) {
+      const mid = (low + high) / 2;
+      const crossing = crossingAt(angle, mid);
+      if (crossing && crossing.x >= dx) {
+        high = mid;
+        bestCrossing = crossing;
+      } else {
+        low = mid;
+      }
+    }
+    return { speed: high, crossing: bestCrossing };
+  };
+
+  let angle = Math.atan2(base.vy, base.vx);
+  let best = { angle, speed: baseSpeed, entryError: Number.POSITIVE_INFINITY };
+
+  for (let outer = 0; outer < 5; outer += 1) {
+    const solved = solveSpeed(angle);
+    if (!solved) return base;
+
+    const actualEntry = Math.atan(solved.crossing.descentSlope);
+    const error = entryAngleRad - actualEntry;
+    if (Math.abs(error) < best.entryError) {
+      best = { angle, speed: solved.speed, entryError: Math.abs(error) };
+    }
+    if (Math.abs(error) < 0.01) break;
+
+    // Sudut masuk terlalu landai -> naikkan sudut lempar (relaksasi).
+    angle = Math.min(
+      Math.PI * 0.49,
+      Math.max(0.05, angle + error * 0.7),
+    );
+  }
+
+  return {
+    vx: Math.cos(best.angle) * best.speed,
+    vy: Math.sin(best.angle) * best.speed,
+  };
 }
 
 /**
@@ -103,8 +229,16 @@ export class RagdollController {
   }
 
   /**
-   * Estimasi charge 0..1 untuk mencapai target dengan model lintasan yang sama
-   * dipakai throwBall. Null berarti target di luar jangkauan model saat ini.
+   * Mulai charge dari nol tanpa melepas bola. Dipakai bot saat masuk state
+   * SHOOT agar target charge tidak langsung terlewati oleh charge saat ATTACK.
+   */
+  resetCharge(): void {
+    this.heldTime = 0;
+  }
+
+  /**
+   * Estimasi charge 0..1 yang membuat kecepatan lemparan = kecepatan
+   * balistik yang dibutuhkan target. Null jika target di luar jangkauan.
    */
   getShotChargeForTarget(target: AimTarget): number | null {
     const A = CONFIG.ragdoll.arm;
@@ -115,10 +249,10 @@ export class RagdollController {
     if (!launch) return null;
 
     const required = Math.hypot(launch.vx, launch.vy);
-    if (required > A.throwMaxSpeed) return null;
+    if (required > A.shotPowerMax) return null;
 
     return clamp(
-      (required - A.throwMinSpeed) / (A.throwMaxSpeed - A.throwMinSpeed),
+      (required - A.shotPowerMin) / (A.shotPowerMax - A.shotPowerMin),
       0,
       1,
     );
@@ -367,14 +501,20 @@ export class RagdollController {
   /**
    * Goyangan arah/tenaga dari jarak horizontal pelempar ke ring lawan.
    * Kurva smoothstep (bukan if bertingkat), lalu dikalikan keadaan fisik yang
-   * sudah ada: berlari, melompat, dan didorong.
+   * sudah ada: berlari, melompat, dan didorong. Charge tinggi mengurangi
+   * goyangan agar tembakan penuh dari jarak sedang tetap layak.
    */
-  private getShotSpread(distance: number): { angleRad: number; power: number } {
+  private getShotSpread(distance: number, charge: number): { angleRad: number; power: number } {
     const S = CONFIG.shotSpread;
     const t = clamp((distance - S.curveStart) / (S.curveEnd - S.curveStart), 0, 1);
     const curve = t * t * (3 - 2 * t);
     const baseDeg = Math.min(S.nearDeg + (S.farDeg - S.nearDeg) * curve, S.maxDeg);
-    const basePower = Math.min(baseDeg * S.powerPerDeg, S.maxPower);
+
+    const chargeT = clamp((charge - S.fullChargeStart) / (1 - S.fullChargeStart), 0, 1);
+    const chargeCurve = chargeT * chargeT * (3 - 2 * chargeT);
+    const chargeScale = 1 - (1 - S.fullChargeScale) * chargeCurve;
+    const spreadDeg = baseDeg * chargeScale;
+    const basePower = Math.min(spreadDeg * S.powerPerDeg, S.maxPower);
 
     const speed = Math.abs(this.ragdoll.torso.getLinearVelocity().x);
     const run = clamp(speed / CONFIG.move.maxSpeed, 0, 1);
@@ -387,7 +527,7 @@ export class RagdollController {
     if (!this.ragdoll.isGrounded()) motion *= S.airFactor;
 
     const scale = motion * this.shotSpreadScale;
-    return { angleRad: baseDeg * scale * DEG, power: basePower * scale };
+    return { angleRad: spreadDeg * scale * DEG, power: basePower * scale };
   }
 
   private throwBall(target: AimTarget): void {
@@ -398,31 +538,39 @@ export class RagdollController {
     const origin = this.ball.getPosition();
     const dx = target.x - origin.x;
     const dy = target.y - origin.y;
+    const hoopX = this.opponentHoopX ?? target.x;
+    const hoopDx = hoopX - origin.x;
+    // Arah selalu menuju ring lawan, juga saat assist gagal (fallback).
+    const intendedSign =
+      Math.abs(hoopDx) > 0.05
+        ? Math.sign(hoopDx)
+        : Math.abs(dx) > 0.05
+          ? Math.sign(dx)
+          : this.facing;
     const fallbackAngle = 65 * DEG;
 
-    let dirX = this.facing * Math.cos(fallbackAngle);
+    let dirX = intendedSign * Math.cos(fallbackAngle);
     let dirY = Math.sin(fallbackAngle);
-    let speed = A.throwMinSpeed + (A.throwMaxSpeed - A.throwMinSpeed) * charge;
+    // Kekuatan absolut dari charge: charge penuh selalu shotPowerMax.
+    let speed = A.shotPowerMin + (A.shotPowerMax - A.shotPowerMin) * charge;
 
     if (A.assistEnabled) {
       const launch = requiredLaunch(Math.abs(dx), dy, A.entryAngleDeg * DEG);
       if (launch) {
+        // Arah tetap mengikuti busur ideal; besar kekuatan murni dari charge,
+        // sehingga charge penuh bisa melambung tinggi (tidak di-clamp ke busur).
         const required = Math.hypot(launch.vx, launch.vy);
-        const targetSpeed = clamp(required, A.throwMinSpeed, A.throwMaxSpeed);
-        speed = A.throwMinSpeed + (targetSpeed - A.throwMinSpeed) * charge;
-
-        const sign = Math.abs(dx) < 0.05 ? this.facing : Math.sign(dx);
-        dirX = (sign * launch.vx) / required;
+        dirX = (intendedSign * launch.vx) / required;
         dirY = launch.vy / required;
       }
     }
 
     // Goyangan acak jarak + keadaan fisik. Fisika yang menentukan masuk/tidak.
-    const hoopX = this.opponentHoopX ?? target.x;
     const throwerX = this.ragdoll.torso.getPosition().x;
-    const spread = this.getShotSpread(Math.abs(throwerX - hoopX));
-    const angle = (Math.random() * 2 - 1) * spread.angleRad;
-    const power = (Math.random() * 2 - 1) * spread.power;
+    const spread = this.getShotSpread(Math.abs(throwerX - hoopX), charge);
+    const recovery = clamp(A.assistRecovery, 0, 1);
+    const angle = (Math.random() * 2 - 1) * spread.angleRad * (1 - recovery);
+    const power = (Math.random() * 2 - 1) * spread.power * (1 - recovery);
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
     const jitteredX = dirX * cos - dirY * sin;
