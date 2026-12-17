@@ -1,13 +1,13 @@
+import { Body, Contact, Vec2 } from 'planck';
 import { CONFIG, TeamId } from '../config';
 import { Match } from '../gameplay/match';
 import { classifyOvertimeStuck } from '../gameplay/overtime';
 import { Ball } from '../physics/ball';
 import { Hoop } from '../physics/hoop';
-import { Ragdoll } from '../physics/ragdoll';
+import { Ragdoll, RagdollPartName } from '../physics/ragdoll';
 import { AIController } from '../gameplay/ai';
 import { AIDifficulty, GameMode, SceneState } from '../gameplay/modes';
 import {
-  AimTarget,
   ControllerInput,
   RagdollController,
 } from '../physics/ragdollController';
@@ -49,10 +49,16 @@ export class Game {
   private lastTime: number | null = null;
   private previousViews: Record<TeamId, BodyView[]>;
   private previousBallView: BodyView;
-  private previousArm: Record<TeamId, boolean> = { a: false, b: false };
   private stuckTimer = 0;
   private otStillTimer = 0;
   private otPileTimer = 0;
+  private pendingKicks: {
+    team: TeamId;
+    part: RagdollPartName;
+    normalX: number;
+    normalY: number;
+    playerSpeed: number;
+  }[] = [];
   private elapsed = 0;
   private fps = 60;
   private frameCount = 0;
@@ -65,11 +71,13 @@ export class Game {
         spawnX: CONFIG.teams.a.spawnX,
         groupIndex: CONFIG.teams.a.groupIndex,
         palette: CONFIG.teams.a.palette,
+        teamId: 'a',
       }),
       b: new Ragdoll(this.physics.world, {
         spawnX: CONFIG.teams.b.spawnX,
         groupIndex: CONFIG.teams.b.groupIndex,
         palette: CONFIG.teams.b.palette,
+        teamId: 'b',
       }),
     };
 
@@ -99,6 +107,7 @@ export class Game {
 
     this.setupAI();
     this.setupMenuMouseListener(canvas);
+    this.physics.world.on('begin-contact', this.onBeginContact);
   }
 
   private setupMenuMouseListener(canvas: HTMLCanvasElement): void {
@@ -138,18 +147,14 @@ export class Game {
     if (this.mode === 'vs_ai') {
       this.aiController = new AIController(
         this.ragdolls.b,
-        this.controllers.b,
         this.ball,
         this.rightHoop,
         this.leftHoop,
         'b',
         this.difficulty,
-        this.ragdolls.a,
       );
     } else {
       this.aiController = null;
-      // Mode 2 pemain: pemain B memakai goyangan dasar, bukan skala bot terakhir.
-      this.controllers.b.shotSpreadScale = 1;
     }
   }
 
@@ -226,13 +231,12 @@ export class Game {
     }
 
     if (this.scene === 'result') {
-      // Tawarkan main ulang: Jump/ARM (pemain mana pun) langsung mulai
+      // Tawarkan main ulang: tombol lompat pemain mana pun langsung mulai
       // hitungan baru, R ke menu.
       if (
+        this.input.consumeGlobal('confirm') ||
         this.input.consume('a', 'jump') ||
-        this.input.consume('a', 'arm') ||
-        this.input.consume('b', 'jump') ||
-        this.input.consume('b', 'arm')
+        this.input.consume('b', 'jump')
       ) {
         this.startCountdown();
       }
@@ -254,8 +258,8 @@ export class Game {
     const inputA = this.readPlayer('a');
     const inputB = this.readPlayerOrAI('b');
 
-    this.controllers.a.update(CONFIG.physics.fixedDt, inputA, this.targetFor('a'));
-    this.controllers.b.update(CONFIG.physics.fixedDt, inputB, this.targetFor('b'));
+    this.controllers.a.update(CONFIG.physics.fixedDt, inputA);
+    this.controllers.b.update(CONFIG.physics.fixedDt, inputB);
 
     // Magnet ring: bantu bola yang turun masuk lubang (pemain dan bot).
     this.applyRimMagnets();
@@ -263,6 +267,20 @@ export class Game {
     this.ball.update(CONFIG.physics.fixedDt);
     this.physics.step();
     this.elapsed += CONFIG.physics.fixedDt;
+
+    // Tendangan dieksekusi SETELAH world.step: impuls pantulan solver tidak
+    // lagi menimpa kecepatan bola yang baru diset kickBall.
+    if (this.pendingKicks.length > 0) {
+      const kicks = this.pendingKicks;
+      this.pendingKicks = [];
+      for (const kick of kicks) {
+        this.controllers[kick.team].kickBall(
+          kick.part,
+          Vec2(kick.normalX, kick.normalY),
+          kick.playerSpeed,
+        );
+      }
+    }
 
     // Jaring pengaman batas arena: jika bola keluar batas (kiri, kanan, bawah, atau jauh di atas),
     // respawn di tengah dengan jump ball (berlaku juga di Golden Basket / match).
@@ -311,8 +329,8 @@ export class Game {
       }
     }
 
-    // Hanya Enter atau Space untuk MULAI
-    if (this.input.isDown('a', 'arm') || this.input.isDown('b', 'arm')) {
+    // Enter atau Space untuk MULAI (aksi global sekali tekan, bukan kontrol pertandingan).
+    if (this.input.consumeGlobal('confirm')) {
       this.startCountdown();
     }
   }
@@ -326,10 +344,6 @@ export class Game {
   }
 
   private readPlayer(team: TeamId): ControllerInput {
-    const held = this.input.isDown(team, 'arm');
-    const released = this.previousArm[team] && !held;
-    this.previousArm[team] = held;
-
     const direction =
       (this.input.isDown(team, 'right') ? 1 : 0) -
       (this.input.isDown(team, 'left') ? 1 : 0);
@@ -337,29 +351,69 @@ export class Game {
     return {
       direction,
       jumpPressed: this.input.consume(team, 'jump'),
-      armHeld: held,
-      armReleased: released,
     };
   }
 
   private readPlayerOrAI(team: TeamId): ControllerInput {
     if (team === 'b' && this.mode === 'vs_ai' && this.aiController) {
-      const aiInput = this.aiController.update(CONFIG.physics.fixedDt);
-      const held = aiInput.armHeld;
-      this.previousArm[team] = held;
-      return aiInput;
+      return this.aiController.update(CONFIG.physics.fixedDt);
     }
     return this.readPlayer(team);
   }
 
-  private targetFor(team: TeamId): AimTarget {
-    if (team === 'b' && this.mode === 'vs_ai' && this.aiController) {
-      return this.aiController.getAimTarget();
+  /**
+   * Collision hook untuk tendang otomatis. Callback begin-contact dapat
+   * dipanggil berulang dalam satu fixed step, sehingga cooldown per pemain
+   * di controller yang menjadi penjaga utama.
+   */
+  private onBeginContact = (contact: Contact): void => {
+    const fixtureA = contact.getFixtureA();
+    const fixtureB = contact.getFixtureB();
+    const bodyA = fixtureA.getBody();
+    const bodyB = fixtureB.getBody();
+
+    const ballBody = this.ball.body;
+    let characterBody: Body | null = null;
+    let characterIsA = false;
+
+    if (bodyA === ballBody) {
+      characterBody = bodyB;
+      characterIsA = false;
+    } else if (bodyB === ballBody) {
+      characterBody = bodyA;
+      characterIsA = true;
     }
 
-    const hoop = team === 'a' ? this.rightHoop : this.leftHoop;
-    return { x: hoop.rimCenter.x, y: hoop.rimCenter.y };
-  }
+    if (!characterBody) return;
+
+    const userData = characterBody.getUserData() as {
+      kind?: string;
+      part?: RagdollPartName;
+      team?: TeamId;
+    } | undefined;
+    if (userData?.kind !== 'character' || !userData.part || !userData.team) return;
+
+    const manifold = contact.getWorldManifold(null);
+    if (!manifold) return;
+
+    // Normal manifold menunjuk dari fixture A ke fixture B. Kita membutuhkan
+    // arah dari karakter menuju bola. Kick ditunda sampai setelah world.step
+    // agar impuls pantulan solver tidak mendeviasikan lintasan tendangan.
+    const normal = characterIsA
+      ? Vec2(manifold.normal.x, manifold.normal.y)
+      : Vec2(-manifold.normal.x, -manifold.normal.y);
+
+    // Rekam kecepatan lari SEBELUM solver memproses benturan.
+    const playerSpeed = this.controllers[userData.team].captureKickSpeed();
+
+    this.pendingKicks.push({
+      team: userData.team,
+      part: userData.part,
+      normalX: normal.x,
+      normalY: normal.y,
+      playerSpeed,
+    });
+  };
 
   private handleScore(hoop: Hoop): void {
     const record = this.ball.lastThrow;
@@ -382,18 +436,12 @@ export class Game {
   }
 
   private applyRimMagnets(): void {
-    if (!this.ball.isFree()) return;
     for (const hoop of [this.leftHoop, this.rightHoop]) {
       hoop.applyMagnet(this.ball, CONFIG.physics.fixedDt);
     }
   }
 
   private trackStuckBall(dt: number): void {
-    if (this.ball.isHeld()) {
-      this.stuckTimer = 0;
-      return;
-    }
-
     const speed = this.ball.body.getLinearVelocity().length();
     if (speed >= CONFIG.ball.stuckSpeed) {
       this.stuckTimer = 0;
@@ -419,6 +467,7 @@ export class Game {
     this.leftHoop.reset();
     this.rightHoop.reset();
     this.stuckTimer = 0;
+    this.pendingKicks = [];
     this.previousBallView = this.captureBallView();
   }
 
@@ -430,7 +479,6 @@ export class Game {
   private trackOvertimeStuck(dt: number): void {
     const ballPosition = this.ball.getPosition();
     const kind = classifyOvertimeStuck({
-      ballHeld: this.ball.isHeld(),
       ballSpeed: this.ball.body.getLinearVelocity().length(),
       ball: { x: ballPosition.x, y: ballPosition.y },
       torsos: [
@@ -461,6 +509,7 @@ export class Game {
     this.stuckTimer = 0;
     this.otStillTimer = 0;
     this.otPileTimer = 0;
+    this.pendingKicks = [];
     if (this.aiController) this.aiController.reset();
 
     this.previousViews = {
@@ -468,10 +517,6 @@ export class Game {
       b: this.captureViews('b'),
     };
     this.previousBallView = this.captureBallView();
-    this.previousArm = {
-      a: this.input.isDown('a', 'arm'),
-      b: this.input.isDown('b', 'arm'),
-    };
   }
 
   private captureViews(team: TeamId): BodyView[] {
@@ -498,7 +543,6 @@ export class Game {
 
       return {
         parts,
-        charge: this.controllers[team].charge01,
         facing: this.controllers[team].facingDirection,
       };
     });

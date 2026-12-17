@@ -1,5 +1,17 @@
 import { createServer } from 'vite';
 
+/**
+ * Headless verification for the simplified momentum-shot AI.
+ *
+ * Each difficulty runs for 60 simulated seconds. The bot must:
+ * - use only movement + jump input;
+ * - reach CHASE_BALL / POSITION / ATTACK / RECOVER states;
+ * - automatically kick when it touches the ball;
+ * - score at least one goal within 60 seconds.
+ *
+ * Usage: node scripts/ai-headless.mjs [easy] [normal] [hard]
+ */
+
 const requested = process.argv.slice(2).filter((arg) => !arg.startsWith('--'));
 const difficulties = requested.length > 0 ? requested : ['easy', 'normal', 'hard'];
 const valid = new Set(['easy', 'normal', 'hard']);
@@ -48,7 +60,7 @@ try {
   ]);
 
   const dt = CONFIG.physics.fixedDt;
-  const idleInput = { direction: 0, jumpPressed: false, armHeld: false, armReleased: false };
+  const idleInput = { direction: 0, jumpPressed: false };
 
   function run(difficulty, difficultyIndex) {
     Math.random = seededRandom(1337 + difficultyIndex);
@@ -57,24 +69,39 @@ try {
     const leftHoop = new Hoop(physics.world, 'left');
     const rightHoop = new Hoop(physics.world, 'right');
     const ragdolls = {
+      // Dummy tim A diparkir di dekat dinding kanan (di belakang ring sendiri,
+      // di luar jalur tembakan B) agar tidak memblokir/menghalau bola uji.
       a: new Ragdoll(physics.world, {
-        spawnX: CONFIG.teams.a.spawnX,
+        spawnX: CONFIG.world.width - 1.5,
         groupIndex: CONFIG.teams.a.groupIndex,
         palette: CONFIG.teams.a.palette,
+        teamId: 'a',
       }),
       b: new Ragdoll(physics.world, {
         spawnX: CONFIG.teams.b.spawnX,
         groupIndex: CONFIG.teams.b.groupIndex,
         palette: CONFIG.teams.b.palette,
+        teamId: 'b',
       }),
     };
     const controllers = {
-      a: new RagdollController(ragdolls.a, ball, 'a', CONFIG.teams.a.facing),
-      b: new RagdollController(ragdolls.b, ball, 'b', CONFIG.teams.b.facing),
+      a: new RagdollController(
+        ragdolls.a,
+        ball,
+        'a',
+        CONFIG.teams.a.facing,
+        rightHoop.rimCenter.x,
+      ),
+      b: new RagdollController(
+        ragdolls.b,
+        ball,
+        'b',
+        CONFIG.teams.b.facing,
+        leftHoop.rimCenter.x,
+      ),
     };
     const ai = new AIController(
       ragdolls.b,
-      controllers.b,
       ball,
       rightHoop,
       leftHoop,
@@ -82,18 +109,49 @@ try {
       difficulty,
     );
     const match = new Match();
-    ai.reset();
 
-    let previousState = ai.currentState;
-    let previousArm = false;
-    let previousGrabbed = false;
-    let previousChargeBand = 0;
+    // Contact hookup mirrors Game: begin-contact queues the automatic kick,
+    // which is executed AFTER physics.step() so the solver's bounce impulse
+    // cannot distort the kick velocity.
+    let pendingKicks = [];
+    const onBeginContact = (contact) => {
+      const bodyA = contact.getFixtureA().getBody();
+      const bodyB = contact.getFixtureB().getBody();
+      const ballBody = ball.body;
+      let characterBody = null;
+      let characterIsA = false;
+      if (bodyA === ballBody) {
+        characterBody = bodyB;
+        characterIsA = false;
+      } else if (bodyB === ballBody) {
+        characterBody = bodyA;
+        characterIsA = true;
+      }
+      if (!characterBody) return;
+      const data = characterBody.getUserData();
+      if (!data || data.kind !== 'character' || !data.part || !data.team) return;
+      const manifold = contact.getWorldManifold(null);
+      if (!manifold) return;
+      const normal = characterIsA
+        ? { x: manifold.normal.x, y: manifold.normal.y }
+        : { x: -manifold.normal.x, y: -manifold.normal.y };
+      const playerSpeed = controllers[data.team].captureKickSpeed();
+      pendingKicks.push({
+        team: data.team,
+        part: data.part,
+        normal,
+        playerSpeed,
+      });
+    };
+    physics.world.on('begin-contact', onBeginContact);
+
+    let previousState = ai.state;
     let previousThrow = ball.lastThrow;
     let stuckTimer = 0;
-    let shots = 0;
+    let kicks = 0;
     let stateChanges = 0;
-    let maxCharge = 0;
-    const releaseCharges = [];
+    let maxBallSpeed = 0;
+    const statesSeen = new Set();
 
     const resetPositions = (time) => {
       ragdolls.a.reset();
@@ -104,18 +162,28 @@ try {
       leftHoop.reset();
       rightHoop.reset();
       ai.reset();
+      pendingKicks = [];
       stuckTimer = 0;
-      previousState = ai.currentState;
-      previousArm = false;
-      previousGrabbed = false;
-      previousChargeBand = 0;
+      previousState = ai.state;
       previousThrow = ball.lastThrow;
-      console.log(`t=${time.toFixed(2)}s RESET | state=CHASE_BALL charge=0.00 arm=UP released=no grabbed=no x=${ragdolls.b.torso.getPosition().x.toFixed(2)}`);
+      console.log(`t=${time.toFixed(2)}s RESET | state=${ai.state} x=${ragdolls.b.torso.getPosition().x.toFixed(2)}`);
     };
 
-    console.log(`\n=== ${difficulty.toUpperCase()} | 20 seconds | seed=${1337 + difficultyIndex} ===`);
+    // Anti-stuck samakan dengan Game.resetJumpBall: hanya bola, ring, dan
+    // antrean tendangan yang di-reset; pemain tetap di posisinya.
+    const resetJumpBall = (time) => {
+      ball.reset();
+      leftHoop.reset();
+      rightHoop.reset();
+      pendingKicks = [];
+      stuckTimer = 0;
+      previousThrow = ball.lastThrow;
+      console.log(`t=${time.toFixed(2)}s JUMP BALL RESET | state=${ai.state} x=${ragdolls.b.torso.getPosition().x.toFixed(2)}`);
+    };
 
-    for (let step = 0; step < 20 * 60; step += 1) {
+    console.log(`\n=== ${difficulty.toUpperCase()} | 60 seconds | seed=${1337 + difficultyIndex} ===`);
+
+    for (let step = 0; step < 60 * 60; step += 1) {
       const time = (step + 1) * dt;
 
       if (match.state === 'scored') {
@@ -124,82 +192,78 @@ try {
         continue;
       }
 
-      const chargeBefore = controllers.b.charge01;
       const input = ai.update(dt);
-      controllers.a.update(dt, idleInput, rightHoop.rimCenter);
-      controllers.b.update(dt, input, leftHoop.rimCenter);
+      controllers.a.update(dt, idleInput);
+      controllers.b.update(dt, input);
+      leftHoop.applyMagnet(ball, dt);
+      rightHoop.applyMagnet(ball, dt);
       ball.update(dt);
       physics.step();
+      if (pendingKicks.length > 0) {
+        const kicks = pendingKicks;
+        pendingKicks = [];
+        for (const kick of kicks) {
+          controllers[kick.team].kickBall(
+            kick.part,
+            kick.normal,
+            kick.playerSpeed,
+          );
+        }
+      }
       leftHoop.update(dt);
       rightHoop.update(dt);
 
       for (const hoop of [leftHoop, rightHoop]) {
-        if (hoop.consumeScore()) match.registerScore(hoop.scoringTeam, CONFIG.match.scoreNormal);
+        if (hoop.consumeScore()) {
+          match.registerScore(hoop.scoringTeam, CONFIG.match.scoreNormal);
+          console.log(`t=${time.toFixed(2)}s SCORE by team ${hoop.scoringTeam} | score=${match.scoreA}-${match.scoreB}`);
+        }
       }
       match.tick(dt);
       if (match.consumeResetDue()) resetPositions(time);
 
-      if (!ball.isHeld()) {
-        const speed = ball.body.getLinearVelocity().length();
-        const nearPlayer = [ragdolls.a, ragdolls.b].some((ragdoll) => {
-          const torso = ragdoll.torso.getPosition();
-          return Math.hypot(ball.getPosition().x - torso.x, ball.getPosition().y - torso.y) < CONFIG.ball.stuckClearRadius;
-        });
-        stuckTimer = speed >= CONFIG.ball.stuckSpeed || nearPlayer ? 0 : stuckTimer + dt;
-        if (stuckTimer >= CONFIG.ball.stuckTime) resetPositions(time);
-      } else {
-        stuckTimer = 0;
-      }
+      const ballSpeed = ball.body.getLinearVelocity().length();
+      maxBallSpeed = Math.max(maxBallSpeed, ballSpeed);
+      const nearPlayer = [ragdolls.a, ragdolls.b].some((ragdoll) => {
+        const torso = ragdoll.torso.getPosition();
+        return Math.hypot(ball.getPosition().x - torso.x, ball.getPosition().y - torso.y) < CONFIG.ball.stuckClearRadius;
+      });
+      stuckTimer = ballSpeed >= CONFIG.ball.stuckSpeed || nearPlayer ? 0 : stuckTimer + dt;
+      if (stuckTimer >= CONFIG.ball.stuckTime) resetJumpBall(time);
 
-      const state = ai.currentState;
-      const grabbed = ball.isHeldBy(controllers.b);
-      const chargeAfter = controllers.b.charge01;
-      const chargeBand = Math.round(chargeAfter * 10);
-      const thrown = ball.lastThrow !== previousThrow && ball.lastThrow?.team === 'b';
-      if (thrown) {
-        shots += 1;
-        releaseCharges.push(chargeBefore);
-      }
-      maxCharge = Math.max(maxCharge, chargeBefore, chargeAfter);
-
-      const reasons = [];
-      if (state !== previousState) {
-        reasons.push(`STATE ${previousState}->${state}`);
-        stateChanges += 1;
-      }
-      if (input.armHeld !== previousArm) reasons.push(input.armHeld ? 'ARM_DOWN' : 'ARM_UP');
-      if (input.armReleased) reasons.push('ARM_RELEASED');
-      if (grabbed !== previousGrabbed) reasons.push(grabbed ? 'GRABBED' : 'DROPPED');
-      if (chargeBand !== previousChargeBand) reasons.push('CHARGE');
-      if (thrown) reasons.push('THROW');
-
-      if (reasons.length > 0) {
-        const releaseCharge = input.armReleased ? ` releaseCharge=${chargeBefore.toFixed(2)}` : '';
+      const state = ai.state;
+      statesSeen.add(state);
+      const kicked = ball.lastThrow !== previousThrow && ball.lastThrow?.team === 'b';
+      if (kicked) {
+        kicks += 1;
         console.log(
-          `t=${time.toFixed(2)}s ${reasons.join(',')} | state=${state} charge=${chargeAfter.toFixed(2)} (${chargeBand}/10) arm=${input.armHeld ? 'DOWN' : 'UP'} released=${input.armReleased ? 'yes' : 'no'} grabbed=${grabbed ? 'yes' : 'no'} x=${ragdolls.b.torso.getPosition().x.toFixed(2)}${releaseCharge}`,
+          `t=${time.toFixed(2)}s KICK | speed=${ballSpeed.toFixed(2)} x=${ragdolls.b.torso.getPosition().x.toFixed(2)}`,
         );
+      }
+      if (state !== previousState) {
+        stateChanges += 1;
+        console.log(`t=${time.toFixed(2)}s STATE ${previousState}->${state}`);
       }
 
       previousState = state;
-      previousArm = input.armHeld;
-      previousGrabbed = grabbed;
-      previousChargeBand = chargeBand;
       previousThrow = ball.lastThrow;
     }
 
     console.log(
-      `SUMMARY ${difficulty}: shots=${shots}, stateChanges=${stateChanges}, maxCharge=${maxCharge.toFixed(2)}, releaseCharges=[${releaseCharges.map((charge) => charge.toFixed(2)).join(', ')}], scoreB=${match.scoreB}`,
+      `SUMMARY ${difficulty}: score=${match.scoreA}-${match.scoreB} kicks=${kicks} stateChanges=${stateChanges} states=[${Array.from(statesSeen).join(', ')}] maxBallSpeed=${maxBallSpeed.toFixed(2)}`,
     );
-    return shots;
+    return { scoreB: match.scoreB, kicks, states: statesSeen };
   }
 
   const results = difficulties.map((difficulty, index) => [difficulty, run(difficulty, index)]);
-  if (process.argv.includes('--require-shot')) {
-    const failed = results.filter(([, shots]) => shots < 1);
-    if (failed.length > 0) {
-      process.exitCode = 1;
-      console.error(`FAIL: no shot in 20 seconds for ${failed.map(([difficulty]) => difficulty).join(', ')}`);
-    }
+  const failed = results.filter(([, result]) => result.scoreB < 1 || result.kicks < 1);
+  if (failed.length > 0) {
+    process.exitCode = 1;
+    console.error(
+      `FAIL: no bot score/kick in 60 seconds for ${failed.map(([difficulty]) => difficulty).join(', ')}`,
+    );
+  } else {
+    console.log('\nPASS: every difficulty scored at least one goal in 60 seconds');
   }
 } finally {
   await server.close();

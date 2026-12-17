@@ -7,23 +7,17 @@ export interface ThrowRecord {
   team: TeamId;
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
-
 /**
  * Bola basket (BLUEPRINT 7.3): circle dynamic, bullet anti-tunneling,
- * restitution/friksi dari config. Bisa "dipegang" sementara oleh controller
- * saat aksi lengan ditahan, lalu dilempar saat tombol dilepas.
+ * restitution/friksi dari config. Tendangan otomatis diterapkan controller
+ * saat bola menyentuh bagian tubuh pemain.
  */
 export class Ball {
   readonly body: Body;
-  /** Origin lemparan terakhir, dipakai untuk menentukan 2/3 poin. */
-  lastThrow: ThrowRecord | null = null;
-
   private readonly fixture: Fixture;
-  private holder: object | null = null;
-  private clearTimer = 0;
+  private kickImmunityTimer = 0;
+  /** Origin tendangan terakhir, dipakai untuk menentukan 2/3 poin. */
+  lastThrow: ThrowRecord | null = null;
 
   constructor(world: World) {
     const B = CONFIG.ball;
@@ -37,7 +31,7 @@ export class Ball {
       angularDamping: B.angularDamping,
     });
 
-    this.fixture = this.body.createFixture(Circle(radius), {
+    const fixture: Fixture = this.body.createFixture(Circle(radius), {
       density: B.density,
       friction: B.friction,
       restitution: B.restitution,
@@ -45,8 +39,9 @@ export class Ball {
       filterMaskBits: CONFIG.collision.allCategories,
       filterGroupIndex: 0,
     });
-    this.fixture.setUserData({ kind: 'ball' });
+    fixture.setUserData({ kind: 'ball' });
     this.body.setUserData({ kind: 'ball' });
+    this.fixture = fixture;
   }
 
   get radius(): number {
@@ -57,70 +52,34 @@ export class Ball {
     return this.body.getPosition();
   }
 
-  isHeld(): boolean {
-    return this.holder !== null;
-  }
-
-  isHeldBy(owner: object): boolean {
-    return this.holder === owner;
-  }
-
-  isFree(): boolean {
-    return this.holder === null;
-  }
-
-  tryGrab(owner: object): boolean {
-    if (this.holder !== null && this.holder !== owner) return false;
-    this.holder = owner;
-    // Lemparan lama tidak relevan lagi setelah bola dipegang ulang
-    // (mis. dunk setelah rebound tetap 2 poin).
-    this.lastThrow = null;
+  /** Bola kebal tabrakan karakter sesaat agar tendangan tidak memantul ke tubuh penendang. */
+  startKickImmunity(duration: number): void {
+    this.kickImmunityTimer = duration;
     this.setCharacterCollision(false);
-    this.clearTimer = 0;
-    this.body.setGravityScale(0);
-    this.body.setAwake(true);
-    return true;
   }
 
-  release(owner: object): boolean {
-    if (this.holder !== owner) return false;
-    this.holder = null;
-    // Beri jeda singkat sebelum collision dengan karakter aktif kembali,
-    // supaya bola tidak langsung menabrak lengan pelempar.
-    this.clearTimer = CONFIG.ragdoll.arm.throwClearTime;
-    this.body.setGravityScale(1);
-    this.body.setAwake(true);
-    return true;
+  private setCharacterCollision(enabled: boolean): void {
+    this.fixture.setFilterMaskBits(
+      enabled
+        ? CONFIG.collision.allCategories
+        : CONFIG.collision.allCategories & ~CONFIG.collision.categoryCharacter,
+    );
   }
 
-  /** Dipanggil tiap fixed step: pulihkan collision setelah jeda lempar, serta batasi max speed. */
+  /** Dipanggil tiap fixed step: batasi kecepatan bola agar tidak tembus dinding. */
   update(dt: number): void {
+    if (this.kickImmunityTimer > 0) {
+      this.kickImmunityTimer = Math.max(0, this.kickImmunityTimer - dt);
+      if (this.kickImmunityTimer === 0) this.setCharacterCollision(true);
+    }
     const v = this.body.getLinearVelocity();
     const speed = v.length();
     const maxSpeed = CONFIG.ball.maxSpeed;
     if (speed > maxSpeed) {
-      this.body.setLinearVelocity(Vec2((v.x / speed) * maxSpeed, (v.y / speed) * maxSpeed));
+      this.body.setLinearVelocity(
+        Vec2((v.x / speed) * maxSpeed, (v.y / speed) * maxSpeed),
+      );
     }
-
-    if (this.clearTimer <= 0) return;
-    this.clearTimer -= dt;
-    if (this.clearTimer <= 0 && this.holder === null) {
-      this.setCharacterCollision(true);
-    }
-  }
-
-  /** Servo ringan agar bola mengikuti titik pegang di depan torso. */
-  holdAt(x: number, y: number): void {
-    if (this.holder === null) return;
-
-    const A = CONFIG.ragdoll.arm;
-    const position = this.body.getPosition();
-    const vx = clamp((x - position.x) * A.holdStiffness, -A.holdMaxSpeed, A.holdMaxSpeed);
-    const vy = clamp((y - position.y) * A.holdStiffness, -A.holdMaxSpeed, A.holdMaxSpeed);
-
-    this.body.setLinearVelocity(Vec2(vx, vy));
-    this.body.setAngularVelocity(this.body.getAngularVelocity() * A.holdAngularDamping);
-    this.body.setAwake(true);
   }
 
   recordThrow(team: TeamId): void {
@@ -129,22 +88,12 @@ export class Ball {
   }
 
   reset(): void {
-    this.holder = null;
-    this.lastThrow = null;
-    this.clearTimer = 0;
+    this.kickImmunityTimer = 0;
     this.setCharacterCollision(true);
-    this.body.setGravityScale(1);
+    this.lastThrow = null;
     this.body.setTransform(Vec2(CONFIG.ball.spawnX, CONFIG.ball.spawnY), 0);
     this.body.setLinearVelocity(Vec2(0, 0));
     this.body.setAngularVelocity(0);
     this.body.setAwake(true);
-  }
-
-  /** Saat dipegang, bola tidak bertabrakan dengan karakter (cegah jitter). */
-  private setCharacterCollision(enabled: boolean): void {
-    const mask = enabled
-      ? CONFIG.collision.allCategories
-      : CONFIG.collision.allCategories & ~CONFIG.collision.categoryCharacter;
-    this.fixture.setFilterMaskBits(mask);
   }
 }

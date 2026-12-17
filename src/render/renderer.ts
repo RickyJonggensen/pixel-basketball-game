@@ -19,8 +19,6 @@ export interface RagdollRenderPart {
 
 export interface PlayerRender {
   parts: readonly RagdollRenderPart[];
-  /** 0..1 power charge saat memegang bola. */
-  charge: number;
   facing: number;
 }
 
@@ -105,8 +103,6 @@ export class Renderer {
     this.drawBall(state.ballView);
 
     for (const hoop of state.hoops) this.drawNet(hoop, state.time);
-
-    for (const player of state.players) this.drawCharge(player);
 
     drawHud(ctx, state.hud);
   }
@@ -390,29 +386,4 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawCharge(player: PlayerRender): void {
-    if (player.charge <= 0.02) return;
-
-    const head = player.parts.find((part) => part.name === 'head');
-    if (!head) return;
-
-    const ctx = this.ctx;
-    const headHalfHeight = CONFIG.ragdoll.partSizesPx.head.halfHeight;
-    const x = head.view.x * CONFIG.physics.pxPerMeter;
-    const y =
-      CONFIG.canvas.height -
-      head.view.y * CONFIG.physics.pxPerMeter -
-      headHalfHeight -
-      8;
-    const width = 40;
-    const height = 5;
-
-    ctx.fillStyle = CONFIG.render.chargeBack;
-    ctx.fillRect(x - width / 2, y, width, height);
-    ctx.fillStyle = CONFIG.render.chargeFill;
-    ctx.fillRect(x - width / 2 + 1, y + 1, (width - 2) * player.charge, height - 2);
-    ctx.strokeStyle = CONFIG.render.panelStroke;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(x - width / 2, y, width, height);
-  }
 }

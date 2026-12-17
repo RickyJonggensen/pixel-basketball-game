@@ -1,7 +1,6 @@
 import { CONFIG } from '../config';
 
 export interface OvertimeSnapshot {
-  ballHeld: boolean;
   ballSpeed: number;
   ball: { x: number; y: number };
   /** Posisi torso kedua pemain. */
@@ -13,13 +12,11 @@ export type OvertimeStuckKind = 'still' | 'pile' | null;
 /**
  * Klasifikasi anti-stuck Golden Basket:
  * - 'pile': kedua pemain berdekatan dan bola menempel di antara mereka.
- * - 'still': bola bebas dan hampir diam (mis. tersangkut di ring/papan).
+ * - 'still': bola hampir diam (mis. tersangkut di ring/papan).
  * - null: kondisi normal.
  * Timer dan aksi reset dilakukan oleh Game; fungsi ini hanya menilai sampel.
  */
 export function classifyOvertimeStuck(snapshot: OvertimeSnapshot): OvertimeStuckKind {
-  if (snapshot.ballHeld) return null;
-
   const [first, second] = snapshot.torsos;
   if (first && second) {
     const playersClose =

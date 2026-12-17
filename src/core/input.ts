@@ -1,31 +1,32 @@
 import { TeamId } from '../config';
 
-export type Action = 'left' | 'right' | 'jump' | 'arm';
-export type GlobalAction = 'reset';
+export type Action = 'left' | 'right' | 'jump';
+export type GlobalAction = 'reset' | 'confirm';
 export type PlayerId = TeamId;
 
 /**
- * Bindings dua pemain lokal (BLUEPRINT 6.4).
- * P1: A/D gerak, W lompat, S/Space aksi lengan.
- * P2: panah kiri/kanan, panah atas lompat, panah bawah/Enter aksi lengan.
+ * Bindings dua pemain lokal (BLUEPRINT 6.4, versi tendang otomatis).
+ * P1: A/D gerak, W lompat.
+ * P2: panah kiri/kanan, panah atas lompat.
+ * Global: Enter/Space untuk memulai ulang pertandingan, R ke menu.
+ * Tendangan terjadi otomatis saat bola menyentuh tubuh pemain.
  */
 const BINDINGS: Record<PlayerId, Record<Action, readonly string[]>> = {
   a: {
     left: ['KeyA'],
     right: ['KeyD'],
     jump: ['KeyW'],
-    arm: ['KeyS', 'Space'],
   },
   b: {
     left: ['ArrowLeft'],
     right: ['ArrowRight'],
     jump: ['ArrowUp'],
-    arm: ['ArrowDown', 'Enter', 'NumpadEnter'],
   },
 };
 
 const GLOBAL_BINDINGS: Record<GlobalAction, readonly string[]> = {
   reset: ['KeyR'],
+  confirm: ['Enter', 'Space'],
 };
 
 interface BindingInfo {
@@ -97,6 +98,10 @@ export class Input {
 
   isDown(player: PlayerId, action: Action): boolean {
     return BINDINGS[player][action].some((code) => this.down.has(code));
+  }
+
+  isDownGlobal(action: GlobalAction): boolean {
+    return GLOBAL_BINDINGS[action].some((code) => this.down.has(code));
   }
 
   consume(player: PlayerId, action: Action): boolean {

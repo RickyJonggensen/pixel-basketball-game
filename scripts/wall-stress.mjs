@@ -1,10 +1,11 @@
 import { createServer } from 'vite';
 
 /**
- * Headless verification for wall collision & anti-tunneling:
- * - 200 random angle/velocity cases shooting directly into left and right walls at maximum speed.
- * - Full-power angled shots towards corners and walls.
- * - Report how many balls escape bounds (target 0).
+ * Headless wall anti-tunneling verification:
+ * - 200 random max-speed shots toward the LEFT wall and 200 toward the RIGHT wall.
+ * - Ball is `bullet`, clamped to CONFIG.ball.maxSpeed, 3 substeps per fixed step.
+ * - Target: 0 balls escape arena bounds.
+ * Usage: node scripts/wall-stress.mjs
  */
 
 globalThis.window = { __aiDebug: false };
@@ -34,59 +35,74 @@ try {
   ]);
 
   const dt = CONFIG.physics.fixedDt;
-  const attempts = 200;
-  let escapes = 0;
-  const rand = seededRandom(12345);
+  const speed = CONFIG.ball.maxSpeed;
+  const rand = seededRandom(20261216);
+  const random = () => rand();
 
-  console.log(`WALL COLLISION HEADLESS TEST — ${attempts} random max-speed wall shots`);
+  const escapeBounds = (pos) =>
+    pos.x < -2 || pos.x > CONFIG.world.width + 2 || pos.y < -2 || pos.y > CONFIG.world.height + 3;
 
-  for (let i = 0; i < attempts; i++) {
-    const physics = new PhysicsWorld();
-    const ball = new Ball(physics.world);
+  const runWall = (side, label) => {
+    let escapes = 0;
+    const hits = [];
 
-    // Spawn ball near center or near walls
-    const startX = 2 + rand() * (CONFIG.world.width - 4);
-    const startY = 2 + rand() * (CONFIG.world.height - 4);
-    ball.body.setTransform({ x: startX, y: startY }, 0);
+    for (let i = 0; i < 200; i += 1) {
+      const physics = new PhysicsWorld();
+      const ball = new Ball(physics.world);
 
-    // Maximum speed vector in random direction (including direct wall impacts)
-    const angle = rand() * Math.PI * 2;
-    const speed = CONFIG.ball.maxSpeed;
-    ball.body.setLinearVelocity({
-      x: Math.cos(angle) * speed,
-      y: Math.sin(angle) * speed,
-    });
-    ball.body.setAwake(true);
+      // Start inside arena, away from immediate wall overlap.
+      const startX =
+        side === 'left'
+          ? 4 + random() * 20
+          : CONFIG.world.width - 4 - random() * 20;
+      const startY = 2 + random() * (CONFIG.world.height - 4);
 
-    let escaped = false;
-    // Simulate for 2 seconds (120 steps)
-    for (let step = 0; step < 120; step++) {
-      ball.update(dt);
-      physics.step();
+      // Aim directly at the target wall with a random vertical component.
+      const angle = random() * Math.PI; // 0..180 degrees
+      const toward = side === 'left' ? -1 : 1;
+      const vx = toward * speed * Math.cos(angle);
+      const vy = speed * Math.sin(angle) * (random() < 0.5 ? 1 : -1);
 
-      const pos = ball.getPosition();
-      if (
-        pos.x < -2 ||
-        pos.x > CONFIG.world.width + 2 ||
-        pos.y < -2 ||
-        pos.y > CONFIG.world.height + 3
-      ) {
-        escaped = true;
-        break;
+      ball.body.setTransform({ x: startX, y: startY }, 0);
+      ball.body.setLinearVelocity({ x: vx, y: vy });
+      ball.body.setAwake(true);
+
+      let escaped = false;
+      for (let step = 0; step < 120; step += 1) {
+        ball.update(dt);
+        physics.step();
+        const pos = ball.getPosition();
+        if (escapeBounds(pos)) {
+          escaped = true;
+          hits.push({ i, startX, startY, vx, vy, pos: { x: pos.x, y: pos.y } });
+          break;
+        }
+      }
+
+      escapes += escaped ? 1 : 0;
+    }
+
+    console.log(`${label}: shots=200 escapes=${escapes}`);
+    if (escapes > 0) {
+      for (const hit of hits.slice(0, 10)) {
+        console.log(
+          `  escape shot=${hit.i} start=(${hit.startX.toFixed(2)},${hit.startY.toFixed(2)}) vel=(${hit.vx.toFixed(2)},${hit.vy.toFixed(2)}) pos=(${hit.pos.x.toFixed(2)},${hit.pos.y.toFixed(2)})`,
+        );
       }
     }
+    return escapes;
+  };
 
-    if (escaped) {
-      escapes += 1;
-    }
-  }
+  const leftEscapes = runWall('left', 'LEFT WALL');
+  const rightEscapes = runWall('right', 'RIGHT WALL');
+  const total = leftEscapes + rightEscapes;
 
-  console.log(`Test completed. Escapes out of bounds: ${escapes}/${attempts}`);
-  if (escapes > 0) {
+  console.log(`\nTOTAL: shots=400 escapes=${total}`);
+  if (total > 0) {
+    console.error('FAIL: wall stress detected ball escapes');
     process.exitCode = 1;
-    console.error('FAIL: Ball escaped bounds during wall collision stress test.');
   } else {
-    console.log('SUCCESS: Zero ball escapes across all max-speed test cases.');
+    console.log('PASS: no ball escapes through walls');
   }
 } finally {
   await server.close();

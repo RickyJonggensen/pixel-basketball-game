@@ -122,7 +122,6 @@ export class Hoop {
    */
   applyMagnet(ball: Ball, dt: number): void {
     const H = CONFIG.hoop;
-    if (ball.isHeld()) return;
 
     const body = ball.body;
     const velocity = body.getLinearVelocity();

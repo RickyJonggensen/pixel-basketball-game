@@ -2,425 +2,340 @@ import { CONFIG, TeamId } from '../config';
 import { Ball } from '../physics/ball';
 import { Hoop } from '../physics/hoop';
 import { Ragdoll } from '../physics/ragdoll';
-import {
-  AimTarget,
-  ControllerInput,
-  RagdollController,
-} from '../physics/ragdollController';
+import { ControllerInput } from '../physics/ragdollController';
 
-export type AIState = 'CHASE_BALL' | 'ATTACK' | 'SHOOT' | 'DEFEND' | 'RECOVER';
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
+export type AIState = 'CHASE_BALL' | 'POSITION' | 'ATTACK' | 'RECOVER';
 
 /**
- * AI State Machine (BLUEPRINT 8.1 + tembakan fleksibel):
- * - CHASE_BALL, ATTACK, SHOOT, DEFEND, RECOVER.
- * - Tidak ada batas jarak yang memblokir tembakan: shot clock memaksa lepas,
- *   dan jalur yang terhalang / dorongan keras memicu lob langsung.
- * - SHOOT memakai target charge dari jarak/tinggi ring, dengan timeout absolut.
- * - Watchdog anti-stuck tetap aktif, tetapi tidak memotong SHOOT yang sah.
+ * AI sederhana (BLUEPRINT 8.1, versi tendangan otomatis):
+ * - CHASE_BALL: mengejar bola dan mendekat dari sisi yang menjauh dari ring lawan;
+ * - POSITION: menjaga di antara bola dan ring sendiri;
+ * - ATTACK: berlari menembus bola menuju ring lawan agar tendangan otomatis terjadi;
+ * - RECOVER: kembali pulih setelah terjatuh.
+ *
+ * Input hanya gerak dan lompat; tendangan diterapkan otomatis oleh controller.
+ * Kesulitan hanya mengubah kecepatan, waktu reaksi, dan probabilitas salah langkah.
  */
 export class AIController {
   private currentState: AIState = 'CHASE_BALL';
-  private noiseDirection = 0;
-  private noiseTimer = 0;
-  private decisionCooldown = 0;
-  private isHolding = false;
-  private shootTimer = 0;
-  private shotCooldownTimer = 0;
-  private shotReleased = false;
-  /** Lama bola terus dipegang; dipakai shot clock. */
-  private holdTimer = 0;
-  /** Jarak torso ke ring lawan saat bola mulai dipegang (deteksi terdorong jauh). */
-  private holdStartDistance = 0;
-  private wasHolding = false;
-  /** Tembakan paksa (shot clock / terhalang / terdorong) memakai lob lebih tinggi. */
-  private forceLob = false;
-  private shotAimTarget: AimTarget | null = null;
-  private shotChargeTarget = 0;
-  private lastX = 0;
-  private stateTimer = 0;
-  private stuckWatchdogTimer = 0;
+  private decisionTimer = 0;
+  private mistakeTimer = 0;
+  private mistakeDirection = 0;
+  private watchdogTimer = 0;
+  private lastWatchdogX = 0;
+  private recoverTimer = 0;
+  private jumpCooldown = 0;
+  private forceJump = false;
+  private lastKickThrow: Ball['lastThrow'] = null;
+  private noKickTimer = 0;
 
   constructor(
     private readonly ragdoll: Ragdoll,
-    private readonly controller: RagdollController,
     private readonly ball: Ball,
     private readonly ownHoop: Hoop,
     private readonly opponentHoop: Hoop,
     private readonly team: TeamId,
     private readonly difficulty: 'easy' | 'normal' | 'hard',
-    /** Torso lawan, untuk mendeteksi jalur tembakan yang terhalang. */
-    private readonly opponentRagdoll: Ragdoll | null = null,
   ) {
-    // Bot memakai aturan jarak yang sama; kesulitan hanya menskalakan goyangan.
-    this.controller.shotSpreadScale = CONFIG.shotSpread.difficultyScale[difficulty];
+    this.reset();
   }
 
   reset(): void {
     this.currentState = 'CHASE_BALL';
-    this.noiseDirection = 0;
-    this.noiseTimer = 0;
-    this.decisionCooldown = 0;
-    this.isHolding = false;
-    this.shootTimer = 0;
-    this.shotCooldownTimer = 0;
-    this.shotReleased = false;
-    this.holdTimer = 0;
-    this.holdStartDistance = 0;
-    this.wasHolding = false;
-    this.forceLob = false;
-    this.shotAimTarget = null;
-    this.shotChargeTarget = 0;
-    this.lastX = this.ragdoll.torso.getPosition().x;
-    this.stateTimer = 0;
-    this.stuckWatchdogTimer = 0;
-    this.controller.shotSpreadScale = CONFIG.shotSpread.difficultyScale[this.difficulty];
+    this.decisionTimer = 0;
+    this.mistakeTimer = 0;
+    this.mistakeDirection = 0;
+    this.watchdogTimer = 0;
+    this.lastWatchdogX = this.ragdoll.torso.getPosition().x;
+    this.recoverTimer = 0;
+    this.jumpCooldown = 0;
+    this.forceJump = false;
+    this.lastKickThrow = this.ball.lastThrow;
+    this.noKickTimer = 0;
   }
 
-  /** Target lempar untuk controller; dipakai Game/headless. */
-  getAimTarget(): AimTarget {
-    if (this.currentState === 'SHOOT' && this.shotAimTarget) {
-      return this.shotAimTarget;
-    }
-    // Selalu ring lawan, tidak pernah ring sendiri.
-    return this.opponentHoop.rimCenter;
+  get state(): AIState {
+    return this.currentState;
   }
 
   update(dt: number): ControllerInput {
-    const config = CONFIG.ai[this.difficulty];
-    const torsoPos = this.ragdoll.torso.getPosition();
-    const ballPos = this.ball.getPosition();
-    const isBallGrabbed = this.ball.isHeldBy(this.controller);
+    const difficulty = CONFIG.ai[this.difficulty];
+    const T = CONFIG.ai.tuning;
+    const torso = this.ragdoll.torso;
+    const torsoPosition = torso.getPosition();
+    const ballPosition = this.ball.getPosition();
+    const dxBall = ballPosition.x - torsoPosition.x;
+    const dyBall = ballPosition.y - torsoPosition.y;
+    const distanceToBall = Math.hypot(dxBall, dyBall);
 
-    // Shot clock berjalan selama bola benar-benar dipegang.
-    this.holdTimer = isBallGrabbed ? this.holdTimer + dt : 0;
-    const distanceToRim = Math.abs(torsoPos.x - this.opponentHoop.rimCenter.x);
-    if (isBallGrabbed && !this.wasHolding) this.holdStartDistance = distanceToRim;
-    this.wasHolding = isBallGrabbed;
+    this.decisionTimer -= dt;
+    this.mistakeTimer -= dt;
+    this.jumpCooldown = Math.max(0, this.jumpCooldown - dt);
 
-    // Watchdog anti-stuck: SHOOT sengaja dikecualikan agar charge tidak diputus.
-    this.stateTimer += dt;
-    this.stuckWatchdogTimer += dt;
-    if (this.stuckWatchdogTimer >= 1.0) {
-      if (this.currentState !== 'SHOOT') {
-        const movedDist = Math.abs(torsoPos.x - this.lastX);
-        if (movedDist < 0.2 && !isBallGrabbed && this.currentState !== 'RECOVER') {
+    // Deteksi kebuntuan kontak: hitung sejak tendangan apa pun terakhir
+    // terjadi (lastThrow berubah). Dipakai lompatan anti-buntu di bawah.
+    if (this.ball.lastThrow !== this.lastKickThrow) {
+      this.lastKickThrow = this.ball.lastThrow;
+      this.noKickTimer = 0;
+    } else {
+      this.noKickTimer += dt;
+    }
+
+    if (this.decisionTimer <= 0) {
+      this.decisionTimer = difficulty.reactionTime;
+      this.evaluateState(distanceToBall);
+    }
+
+    if (this.mistakeTimer <= 0) {
+      this.mistakeTimer =
+        T.mistakeResetMin + Math.random() * (T.mistakeResetMax - T.mistakeResetMin);
+      this.mistakeDirection =
+        Math.random() < difficulty.mistakeProbability
+          ? Math.random() < 0.5
+            ? -1
+            : 1
+          : 0;
+    }
+
+    // Watchdog anti-stuck: ukur perpindahan bersih selama satu interval,
+    // bukan per frame, agar pemain yang berlari tidak dianggap macet.
+    this.watchdogTimer += dt;
+    if (this.watchdogTimer >= CONFIG.ai.stuckCheckInterval) {
+      const moved = Math.abs(torsoPosition.x - this.lastWatchdogX);
+      this.lastWatchdogX = torsoPosition.x;
+      this.watchdogTimer = 0;
+      if (moved < CONFIG.ai.stuckDistanceThreshold) {
+        if (this.ragdoll.isFallen()) {
+          this.currentState = 'RECOVER';
+          this.recoverTimer = 0;
+        } else if (this.currentState !== 'RECOVER') {
           this.currentState = 'CHASE_BALL';
-          this.stateTimer = 0;
         }
-        if (this.stateTimer >= 3.0) {
-          this.currentState = 'CHASE_BALL';
-          this.stateTimer = 0;
-        }
-      }
-      this.lastX = torsoPos.x;
-      this.stuckWatchdogTimer = 0;
-    }
-
-    this.decisionCooldown -= dt;
-    if (this.decisionCooldown <= 0) {
-      this.decisionCooldown = config.reactionTime + (Math.random() * 0.2 - 0.1);
-      this.evaluateState();
-      // Debug log state AI
-      if (CONFIG.render.showDebugHud || (window as any).__aiDebug) {
-        console.log(`[AI Team ${this.team}] State: ${this.currentState}, holding: ${isBallGrabbed}`);
+        this.decisionTimer = 0;
+        this.forceJump = true;
       }
     }
 
-    this.noiseTimer -= dt;
-    if (this.noiseTimer <= 0) {
-      this.noiseTimer = 1.2 + Math.random() * 1.5;
-      if (Math.random() < config.mistakeChance) {
-        this.noiseDirection = (Math.random() > 0.5 ? 1 : -1) * 0.8;
-      } else {
-        this.noiseDirection = 0;
-      }
-    }
+    const ringDir =
+      Math.sign(this.opponentHoop.rimCenter.x - ballPosition.x) ||
+      CONFIG.teams[this.team].facing;
+    const awaySign = -ringDir;
+    const onAwaySide =
+      (torsoPosition.x - ballPosition.x) * awaySign > -T.sideTolerance;
+    // Titik kontak tengah lapangan yang terkalibrasi (dx terhadap ring lawan).
+    const idealX =
+      this.opponentHoop.rimCenter.x - ringDir * T.idealContactDistance;
+    // Bola terlalu dalam ke arah ring lawan (di balik titik kontak ideal).
+    const ballDeep = (ballPosition.x - idealX) * ringDir > T.campMargin;
+    // Bola dengan energi pantulan tinggi: jangan mengejar/menendangnya (kick
+    // udara selalu overshoot). Tunggu di sisi lapangan sampai pantulannya
+    // rendah, lalu serbu dari tanah. Ketinggian energi = y + vy^2/(2g).
+    const ballVelocity = this.ball.body.getLinearVelocity();
+    const ballEnergyHeight =
+      ballPosition.y +
+      (ballVelocity.y * ballVelocity.y) / (2 * CONFIG.physics.gravity);
+    const ballHigh = ballEnergyHeight > T.attackBallHeight;
+    // Sisi dinding dekat ring sendiri: tim B (+1, kanan), tim A (-1, kiri).
+    const ownWallSide =
+      Math.sign(this.ownHoop.rimCenter.x - CONFIG.world.width / 2) || 1;
+    // Garis aman di depan ring sendiri; bot tidak pernah masuk ke belakang
+    // papan/pojok dinding sendiri (mencegah pinball trap & own goal).
+    const ownSafeX = this.ownHoop.rimCenter.x - ownWallSide * T.ownCornerMargin;
+    const ballBeyondOwnSafe =
+      (ballPosition.x - ownSafeX) * ownWallSide > 0;
 
-    let targetX = ballPos.x;
-    let jump = false;
-    let armHeld = false;
-    let armReleased = false;
-
-    // Terdorong/terjatuh membatalkan SHOOT, lalu masuk RECOVER.
-    if (this.ragdoll.isFallen()) {
-      if (this.currentState === 'SHOOT') this.cancelShot('RECOVER');
-      this.currentState = 'RECOVER';
-    }
-
-    // Shot clock / jalur terhalang / terdorong jauh: tembak sekarang juga dari
-    // posisi mana pun. Tidak ada syarat jarak maksimum yang menahan.
-    if (this.currentState === 'ATTACK' && isBallGrabbed) {
-      if (this.shouldForceShot()) {
-        this.startShot(true);
-      } else if (this.shouldTakeNormalShot()) {
-        this.startShot(false);
-      }
-    }
+    let targetX = ballPosition.x;
+    let jumpPressed = this.forceJump;
+    this.forceJump = false;
 
     switch (this.currentState) {
       case 'RECOVER':
-        targetX = CONFIG.ball.spawnX;
-        jump = Math.random() < 0.4;
-        if (!this.ragdoll.isFallen()) {
-          this.currentState = 'CHASE_BALL';
-        }
-        break;
-
-      case 'DEFEND':
-        // Jaga di antara ownHoop dan tengah lapangan
-        targetX = (this.ownHoop.rimCenter.x + CONFIG.ball.spawnX) / 2;
-        if (Math.abs(ballPos.x - this.ownHoop.rimCenter.x) < 6.0) {
-          targetX = ballPos.x;
-        }
-        if (isBallGrabbed || Math.hypot(ballPos.x - torsoPos.x, ballPos.y - torsoPos.y) < config.reachRadius) {
-          armHeld = true;
-          this.isHolding = true;
-        } else if (this.isHolding) {
-          armHeld = false;
-          armReleased = true;
-          this.isHolding = false;
-        }
-        break;
-
-      case 'SHOOT':
-        if (this.shotReleased) {
-          // Tetap di tempat selama follow-through: jangan mengejar bola yang
-          // baru dilepas (bisa menabrak/menangkap tembakan sendiri).
-          targetX = torsoPos.x;
-          // Tetap di SHOOT selama cooldown: tidak boleh langsung grab lagi.
-          this.shotCooldownTimer -= dt;
-          if (this.shotCooldownTimer <= 0) {
-            this.currentState = 'CHASE_BALL';
-            this.stateTimer = 0;
-            this.shotReleased = false;
-            this.shotAimTarget = null;
-            this.shotChargeTarget = 0;
-            this.forceLob = false;
-            this.evaluateState();
-          }
-          break;
-        }
-
-        // Bola hilang saat mencharge: batalkan tanpa melempar.
-        if (!isBallGrabbed) {
-          this.cancelShot('CHASE_BALL');
-          break;
-        }
-
-        this.shootTimer += dt;
-        armHeld = true;
-        this.isHolding = true;
-
-        // Dorongan keras saat mencharge tetap boleh menaikkan lob.
-        const torsoSpeed = Math.abs(this.ragdoll.torso.getLinearVelocity().x);
-        if (torsoSpeed >= CONFIG.ai.pushShotSpeed) this.forceLob = true;
-
-        // Perbarui aim dari posisi bola saat ini agar lemparan tetap presisi.
-        this.shotAimTarget = this.makeShotAimTarget();
-        this.shotChargeTarget = this.makeShotChargeTarget();
-
-        if (Math.abs(ballPos.x - this.opponentHoop.rimCenter.x) < CONFIG.ai.shootMinDistance) {
-          // Terlalu dekat/di bawah ring: mundur sedikit dan/atau lompat sambil charge.
-          const awaySign = ballPos.x >= this.opponentHoop.rimCenter.x ? 1 : -1;
-          targetX = this.opponentHoop.rimCenter.x + awaySign * CONFIG.ai.tooCloseBackoff;
-          jump = Math.random() < CONFIG.ai.tooCloseJumpChance;
-        } else {
-          // Berhenti bergerak agar arah hadap tidak berbalik selama charge.
-          targetX = torsoPos.x;
-        }
-
-        // Timeout absolut: apa pun jaraknya, lengan wajib dilepas di sini.
+        targetX = CONFIG.teams[this.team].spawnX;
+        this.recoverTimer += dt;
         if (
-          this.controller.charge01 >= this.shotChargeTarget ||
-          this.shootTimer >= CONFIG.ragdoll.arm.aiMaxChargeTime
+          this.jumpCooldown <= 0 &&
+          !this.ragdoll.isFallen() &&
+          Math.random() < difficulty.jumpProbability
         ) {
-          armHeld = false;
-          armReleased = true;
-          this.isHolding = false;
-          this.shotReleased = true;
-          this.shotCooldownTimer = CONFIG.ai.shootCooldown;
+          jumpPressed = true;
+          this.jumpCooldown = T.jumpCooldown;
+        }
+        if (
+          !this.ragdoll.isFallen() &&
+          this.recoverTimer >= CONFIG.ai.stuckRecoverDuration
+        ) {
+          this.currentState = 'CHASE_BALL';
+          this.recoverTimer = 0;
         }
         break;
+
+      case 'POSITION': {
+        // Titik tengah antara bola dan ring sendiri: sisi yang tepat untuk
+        // menghalau bola menjauh dari ring.
+        targetX = (ballPosition.x + this.ownHoop.rimCenter.x) / 2;
+        if (!ballHigh && !ballBeyondOwnSafe) {
+          jumpPressed =
+            jumpPressed ||
+            this.tryClearJump(onAwaySide, dxBall, dyBall, difficulty.jumpProbability);
+        }
+        break;
+      }
 
       case 'ATTACK':
-        if (isBallGrabbed) {
-          // Bergerak ke jarak tembak yang nyaman dari ring LAWAN sambil
-          // mempertahankan pegangan bola.
-          const sideSign = this.team === 'a' ? -1 : 1;
-          targetX =
-            this.opponentHoop.rimCenter.x +
-            sideSign * CONFIG.ai.attackHoldDistance;
-          armHeld = true;
-          this.isHolding = true;
-        } else {
-          targetX = ballPos.x;
-          if (Math.hypot(ballPos.x - torsoPos.x, ballPos.y - torsoPos.y) < config.reachRadius) {
-            armHeld = true;
-            this.isHolding = true;
-          }
+        // Berlari menembus bola ke arah ring lawan.
+        targetX = ballHigh
+          ? ballPosition.x + awaySign * T.approachOffset
+          : ballPosition.x + ringDir * T.attackRunAhead;
+        if (!onAwaySide && !ballHigh) {
+          targetX = ballPosition.x + awaySign * T.approachOffset;
+        }
+        if (!ballHigh) {
+          jumpPressed =
+            jumpPressed ||
+            this.tryClearJump(onAwaySide, dxBall, dyBall, difficulty.jumpProbability);
         }
         break;
 
       case 'CHASE_BALL':
       default:
-        targetX = ballPos.x + this.noiseDirection;
-        if (Math.hypot(ballPos.x - torsoPos.x, ballPos.y - torsoPos.y) < config.reachRadius) {
-          armHeld = true;
-          this.isHolding = true;
-        } else if (this.isHolding && Math.random() < 0.4) {
-          armHeld = false;
-          armReleased = true;
-          this.isHolding = false;
+        // Bola terlalu dalam ke arah ring lawan (di balik titik kontak
+        // ideal): jangan kejar sampai ke sudut - menunggu di zona ideal
+        // jauh lebih efektif karena rebound akan melintas di depan bot.
+        if (ballHigh) {
+          targetX = idealX + awaySign * T.highBallWaitOffset;
+        } else if (ballDeep) {
+          targetX = idealX - ringDir * T.campWaitOffset;
+        } else if (onAwaySide) {
+          // Sudah di sisi belakang bola: terus berlari ke arah ring agar
+          // kontak terjadi saat bergerak cepat menuju ring.
+          targetX = ballPosition.x + ringDir * T.approachOffset;
+        } else {
+          // Pindah ke sisi belakang bola; lompati bola jika tepat di jalur.
+          targetX = ballPosition.x + awaySign * T.approachOffset;
+          jumpPressed =
+            jumpPressed ||
+            this.tryClearJump(onAwaySide, dxBall, dyBall, difficulty.jumpProbability);
         }
         break;
     }
 
-    const dx = targetX - torsoPos.x;
-    let direction = 0;
-    if (Math.abs(dx) > 0.25) {
-      direction = dx > 0 ? 1 : -1;
+    if (this.mistakeDirection !== 0 && this.currentState !== 'RECOVER') {
+      targetX += this.mistakeDirection * T.mistakeOffset;
     }
 
-    if (ballPos.y < torsoPos.y - 1.2 && Math.abs(ballPos.x - torsoPos.x) < 2.5 && Math.random() < 0.3) {
-      jump = true;
+    if (ballHigh) {
+      // Selama bola masih tinggi, semua state menunggu di zona aman dekat
+      // titik kontak ideal (bukan mengejar bola ke ring lawan).
+      targetX = idealX + awaySign * T.highBallWaitOffset;
     }
 
-    return {
-      direction,
-      jumpPressed: jump,
-      armHeld,
-      armReleased,
-    };
+    if (ballBeyondOwnSafe && !ballHigh) {
+      // Bola di pojok belakang papan sendiri: jangan ikut masuk. Menjauh
+      // sejauh > stuckClearRadius membiarkan aturan jump-ball mereset bola.
+      targetX = ballPosition.x - ownWallSide * T.cornerRetreat;
+    }
+
+    // Jaga target tetap di sisi lapangan dari ring sendiri (tidak pernah ke
+    // belakang papan atau menempel dinding sendiri).
+    targetX =
+      ownWallSide > 0
+        ? Math.min(targetX, ownSafeX)
+        : Math.max(targetX, ownSafeX);
+
+    // Anti-buntu: bot dekat bola lama tanpa tendangan apa pun (bola terjepit
+    // dinding/papan/tumpukan) -> lompat ke arah bola untuk memicu kontak baru.
+    if (
+      this.currentState === 'CHASE_BALL' &&
+      !ballHigh &&
+      this.noKickTimer >= T.noKickJumpTime &&
+      distanceToBall < T.stuckKickDistance &&
+      this.ragdoll.isGrounded() &&
+      this.jumpCooldown <= 0
+    ) {
+      jumpPressed = true;
+      this.jumpCooldown = T.jumpCooldown;
+      this.noKickTimer = T.noKickJumpTime * 0.5;
+    }
+
+    // Jangan pernah berburu di dalam dinding/papan.
+    targetX = Math.min(
+      Math.max(targetX, T.targetMinX),
+      CONFIG.world.width - T.targetMinX,
+    );
+
+    const dx = targetX - torsoPosition.x;
+    const direction =
+      Math.abs(dx) > T.moveDeadzone ? Math.sign(dx) * difficulty.moveSpeedScale : 0;
+
+    return { direction, jumpPressed };
   }
 
-  private evaluateState(): void {
-    // Tembakan dan cooldown-nya tidak boleh dipotong evaluasi reaksi/watchdog.
-    if (this.currentState === 'SHOOT') return;
+  private tryClearJump(
+    onAwaySide: boolean,
+    dxBall: number,
+    dyBall: number,
+    jumpProbability: number,
+  ): boolean {
+    const T = CONFIG.ai.tuning;
+    if (this.jumpCooldown > 0) return false;
+    if (onAwaySide) return false;
+    // Bola rendah berada di jalur saat berpindah sisi: lompati.
+    if (Math.abs(dxBall) > T.clearJumpDistance || dyBall > T.lowBallMaxHeight) {
+      return false;
+    }
+    if (this.ragdoll.isGrounded()) {
+      this.jumpCooldown = T.jumpCooldown;
+      return Math.random() < jumpProbability;
+    }
+    return false;
+  }
 
-    const ballPos = this.ball.getPosition();
-    const isBallGrabbed = this.ball.isHeldBy(this.controller);
-    const opponentGrabbed = !isBallGrabbed && !this.ball.isFree();
+  private evaluateState(distanceToBall: number): void {
+    const difficulty = CONFIG.ai[this.difficulty];
+    const T = CONFIG.ai.tuning;
 
     if (this.ragdoll.isFallen()) {
       this.currentState = 'RECOVER';
-      this.stateTimer = 0;
+      this.recoverTimer = 0;
       return;
     }
 
-    if (isBallGrabbed) {
-      if (this.currentState !== 'ATTACK') {
-        this.currentState = 'ATTACK';
-        this.stateTimer = 0;
-      }
+    const ballPosition = this.ball.getPosition();
+    const torsoPosition = this.ragdoll.torso.getPosition();
+    const ballVelocity = this.ball.body.getLinearVelocity();
+    const ballEnergyHeight =
+      ballPosition.y +
+      (ballVelocity.y * ballVelocity.y) / (2 * CONFIG.physics.gravity);
+    const ringDir =
+      Math.sign(this.opponentHoop.rimCenter.x - ballPosition.x) ||
+      CONFIG.teams[this.team].facing;
+    const awaySign = -ringDir;
+    const onAwaySide =
+      (torsoPosition.x - ballPosition.x) * awaySign > -T.sideTolerance;
+
+    if (
+      distanceToBall < difficulty.attackDistance &&
+      onAwaySide &&
+      ballEnergyHeight <= T.attackBallHeight
+    ) {
+      this.currentState = 'ATTACK';
       return;
     }
 
-    const defendingSide = this.team === 'a' ? ballPos.x < 16 : ballPos.x > 16;
-    if (opponentGrabbed || defendingSide) {
-      if (this.currentState !== 'DEFEND') {
-        this.currentState = 'DEFEND';
-        this.stateTimer = 0;
-      }
+    const ownWallSide =
+      Math.sign(this.ownHoop.rimCenter.x - CONFIG.world.width / 2) || 1;
+    const ownSafeX = this.ownHoop.rimCenter.x - ownWallSide * T.ownCornerMargin;
+    const ballBeyondOwnSafe =
+      (ballPosition.x - ownSafeX) * ownWallSide > 0;
+    const ownDistance = Math.abs(ballPosition.x - this.ownHoop.rimCenter.x);
+    if (
+      ownDistance < difficulty.positionDistance * T.positionTriggerScale &&
+      !ballBeyondOwnSafe
+    ) {
+      this.currentState = 'POSITION';
       return;
     }
 
-    if (this.currentState !== 'CHASE_BALL') {
-      this.currentState = 'CHASE_BALL';
-      this.stateTimer = 0;
-    }
-  }
-
-  /**
-   * Kapan bot wajib menembak tanpa menunggu jarak ideal:
-   * - shot clock hampir habis (masih menyisakan waktu charge maksimum),
-   * - jalur ke ring terhalang lawan,
-   * - bot terdorong keras atau terdorong jauh dari titik pegang awal.
-   */
-  private shouldForceShot(): boolean {
-    const chargeTime = CONFIG.ragdoll.arm.aiMaxChargeTime;
-    const clockDeadline = Math.max(0, CONFIG.ai.shotClock - chargeTime);
-    if (this.holdTimer >= clockDeadline) return true;
-    if (this.isPathBlocked()) return true;
-    if (Math.abs(this.ragdoll.torso.getLinearVelocity().x) >= CONFIG.ai.pushShotSpeed) {
-      return true;
-    }
-    const distanceToRim = Math.abs(
-      this.ragdoll.torso.getPosition().x - this.opponentHoop.rimCenter.x,
-    );
-    return distanceToRim - this.holdStartDistance >= CONFIG.ai.pushDistanceDelta;
-  }
-
-  /** Tembakan normal: sudah cukup lama memegang dan berada di jarak ideal. */
-  private shouldTakeNormalShot(): boolean {
-    if (this.holdTimer < CONFIG.ai.shotSetupTime) return false;
-    const distanceToRim = Math.abs(
-      this.ragdoll.torso.getPosition().x - this.opponentHoop.rimCenter.x,
-    );
-    return (
-      distanceToRim >= CONFIG.ai.idealMinDistance &&
-      distanceToRim <= CONFIG.ai.idealMaxDistance
-    );
-  }
-
-  /** Ada lawan di antara torso bot dan ring lawan. */
-  private isPathBlocked(): boolean {
-    if (!this.opponentRagdoll) return false;
-
-    const rim = this.opponentHoop.rimCenter;
-    const self = this.ragdoll.torso.getPosition();
-    const opponent = this.opponentRagdoll.torso.getPosition();
-
-    const span = rim.x - self.x;
-    if (Math.abs(span) < 0.5) return false;
-
-    const t = (opponent.x - self.x) / span;
-    if (t <= 0.05 || t >= 0.95) return false;
-
-    const lineY = self.y + (rim.y - self.y) * t;
-    return Math.abs(opponent.y - lineY) <= CONFIG.ai.contestedLineToleranceY;
-  }
-
-  private startShot(forceLob = false): void {
-    this.currentState = 'SHOOT';
-    this.stateTimer = 0;
-    this.shootTimer = 0;
-    this.shotCooldownTimer = 0;
-    this.shotReleased = false;
-    this.forceLob = forceLob;
-    // Charge yang terkumpul saat ATTACK tidak boleh membuat tembakan langsung
-    // penuh; mulai dari nol agar target charge benar-benar dihormati.
-    this.controller.resetCharge();
-    this.shotAimTarget = this.makeShotAimTarget();
-    this.shotChargeTarget = this.makeShotChargeTarget();
-  }
-
-  private makeShotAimTarget(): AimTarget {
-    // Target sama dengan pemain: pusat ring lawan; goyangan ditangani controller.
-    const rim = this.opponentHoop.rimCenter;
-    return { x: rim.x, y: rim.y };
-  }
-
-  private makeShotChargeTarget(): number {
-    const base = this.controller.getShotChargeForTarget(this.shotAimTarget!)
-      ?? CONFIG.ai.shootMaxCharge;
-    const bonus = this.forceLob ? CONFIG.ai.lobChargeBonus : 0;
-
-    return clamp(base + bonus, CONFIG.ai.shootMinCharge, CONFIG.ai.shootMaxCharge);
-  }
-
-  private cancelShot(nextState: AIState): void {
-    this.currentState = nextState;
-    this.stateTimer = 0;
-    this.shootTimer = 0;
-    this.shotCooldownTimer = 0;
-    this.shotReleased = false;
-    this.shotAimTarget = null;
-    this.shotChargeTarget = 0;
-    this.forceLob = false;
-    this.isHolding = false;
+    this.currentState = 'CHASE_BALL';
   }
 }
