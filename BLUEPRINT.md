@@ -180,11 +180,11 @@ Dua aksi dasar + gerak:
 |---|---|---|---|
 | Kiri/Kanan | A / D | ← / → | tombol layar kiri |
 | Lompat | W | ↑ | tombol layar |
-| Aksi lengan (ayun/lempar/blok) | S atau Space | ↓ atau Enter | tombol "ARM" |
+| Tendang | otomatis (sentuh bola) | otomatis (sentuh bola) | otomatis |
 
 - **Gerak**: motor kaki melangkah bergantian + gaya horizontal kecil pada torso (agar responsif).
 - **Lompat**: hanya jika kaki menyentuh tanah (sensor foot contact); impuls ke atas pada torso + kaki. Ada cooldown pendek.
-- **Aksi lengan**: lengan menuju arah bola/ke atas dengan motor kuat selama tombol ditekan. Jika bola dekat tangan saat dilepas → bola "dilempar" ke arah ring dengan sedikit auto-aim assist (lihat 7.3). Menahan lebih lama = tenaga lebih besar sampai batas.
+- **Tendang otomatis**: begitu bola menyentuh bagian tubuh mana pun, bola langsung ditendang ke arah ring lawan. Kekuatan = `HIT_BASE_SPEED + HIT_SPEED_GAIN * |vx pemain|` (lari cepat = tendangan lebih keras), sudut elevasi diinterpolasi dari lambat ke cepat plus jitter kecil, dan lengan full power sedangkan torso/kepala lebih lemah. Ada cooldown singkat per pemain. Lengan tetap berayun otomatis ke arah bola saat dekat (kosmetik/kinetik, tanpa tombol).
 - Karakter menghadap ke arah gerak terakhir (flip sprite horizontal).
 - **Stun**: jika torso terkena benturan keras/terjatuh terbalik, ekspresi kepala jadi `tongue` selama ~1 detik dan kontrol melemah.
 
@@ -205,7 +205,7 @@ Dua aksi dasar + gerak:
 - Ring = dua sensor: **sensor atas** dan **sensor bawah** di dalam lingkaran ring. Skor dihitung **hanya jika bola melewati sensor atas lalu sensor bawah berurutan dari atas ke bawah** (anti-curang dari bawah).
 - Papan (backboard) = static solid, bola memantul. Rim = dua titik static kecil di kiri-kanan lubang (bola bisa "nyangkut & muter" ala asli).
 - Jaring = efek visual (verlet/sprite sederhana), tidak memengaruhi fisika berat.
-- **Aim assist ringan**: saat tombol lengan dilepas dan bola dekat, tambahkan sedikit koreksi arah menuju ring lawan (kekuatan di config, bisa dimatikan).
+- **Tendang otomatis menggantikan genggam + aim assist**: arah tendangan dibias kuat ke ring lawan (`hoopBias` di config) dengan jitter elevasi kecil, sehingga lari menembus bola = percobaan skor. Make rate midfield dikalibrasi ~50–60% (harness `scripts/momentum-shot.mjs`).
 - Anti-stuck: bola diam > 3 detik di titik tak terjangkau → respawn dari tengah dengan jump ball.
 - Tidak ada aturan traveling/foul. Bebas dorong.
 
@@ -226,9 +226,9 @@ Dua aksi dasar + gerak:
 | **Online** | TIDAK dalam scope awal | — |
 
 ### 8.1 AI (sederhana, state machine)
-State: `CHASE_BALL`, `ATTACK` (bawa bola ke ring lawan), `DEFEND` (kembali ke bawah ring sendiri), `RECOVER` (bangun setelah jatuh).
-- Input AI = sama persis dengan pemain (kiri/kanan/lompat/lengan) agar adil.
-- Kesulitan mengatur: waktu reaksi, akurasi tembakan, kecepatan reposisi, probabilitas salah langkah.
+State: `CHASE_BALL` (kejar bola), `POSITION` (jaga antara bola dan ring sendiri), `ATTACK` (berlari menembus bola ke arah ring lawan agar tendang otomatis terjadi), `RECOVER` (bangun setelah jatuh).
+- Input AI = sama persis dengan pemain (kiri/kanan/lompat) agar adil; tendangan terjadi otomatis lewat kontak fisika.
+- Kesulitan mengatur: kecepatan gerak, waktu reaksi, probabilitas salah langkah (tanpa mengubah aturan tendangan).
 - Tambahkan sedikit noise agar tidak robotik.
 
 ---
@@ -409,6 +409,13 @@ dan catat penyebab & solusinya di PROGRESS.md.
 | 2026-12-15 | Model tenaga absolut `SHOT_POWER_MIN/MAX` (8.0–19.5 m/s) menggantikan clamp ke busur `requiredLaunch`; solver `requiredLaunch` mengompensasi linear damping dan `throwClearTime = 0.3` | Lob dekat charge penuh harus bisa mencapai atas layar, tembakan tengah lapangan tetap sampai ring lawan, dan bola tidak menabrak limb pelempar |
 | 2026-12-15 | Sensor skor ring dilebarkan ke `1.4 × rimRadius` (1.68 m), magnet ring hanya saat bola turun, restitusi rim/papan diturunkan ke 0.35/0.5, bola radius 11 px, aim assist 0.55 dan spread 4.6–13.5° | Membuat tembakan lebih mudah tanpa menjamin masuk: sensor menangkap bola nyaris, magnet halus membantu bola turun, dan bola besar tetap jelas lebih kecil dari lubang |
 | 2026-12-15 | Bot memakai shot clock 2.5 s + tembakan normal setelah 0.5 s di jarak ideal 2.5–12.5 m; lob langsung saat jalur terhalang/terdorong jauh; tidak ada gate jarak maksimum; follow-through 1.0 s dan `throwClearTime = 0.6` | Menghilangkan kebiasaan bot menahan bola tanpa menembak dari jarak jauh, mencegah bot menabrak/menangkap tembakannya sendiri, dan tetap memaksa pelepasan dari posisi mana pun |
+| 2026-12-17 | Mekanik tendang otomatis berbasis kecepatan, menggantikan charge; alasan: lebih simpel dan kocak. | Satu aturan universal pemain & bot (kontak = tendangan, kekuatan dari kecepatan lari); menghapus seluruh API genggam/charge dan kalibrasi make rate midfield 50–60% via `scripts/momentum-shot.mjs` |
+| 2026-12-17 | Kalibrasi final tendangan: `baseSpeed: 15.16`, `speedGain: 0.2`, elevasi 55–58° (lambat) hingga 60–63° (cepat), `hoopBias: 0.6`, jitter 0.3°, `airBonusDeg: 2`, `cooldownPerPlayer: 0.25`, power lengan/kaki 1.0 vs torso/kepala 0.7 | Hasil `scripts/momentum-shot.mjs` 119/200 (59.5%) masuk band 50–60%; tendangan ground midfield cukup kuat mencapai ring tanpa overshoot |
+| 2026-12-17 | Magnet ring `RIM_MAGNET_RADIUS = 3.2` dan `RIM_MAGNET_STRENGTH = 42`; lebar sensor `1.5 × rimRadius` | Menangkap bola nyaris masuk dari tendangan momentum tanpa menjamin gol; sensor lebih lebar dari ring visual |
+| 2026-12-17 | Tendangan diantrekan saat `begin-contact` lalu dieksekusi setelah `physics.step()`; kecepatan lari direkam pra-solver via `captureKickSpeed() = max(|torso.vx|, |currentSpeed|)`; `kickSeparation = 0.08` searah lintasan dan kebal tabrakan karakter `kickImmunityTime = 0.4` s | Impuls pantulan solver tidak mengubah/menimpa kecepatan tendangan; ayunan langkah sesaat tidak menurunkan tenaga; bola tidak memantul ke penendang |
+| 2026-12-17 | AI menunggu bola di posisi aman saat ketinggian energi `y + vy²/(2g) > 1.2` (`highBallWaitOffset: 5.0`), serbu dari tanah penuh kecepatan, camp di `idealX - ringDir * 3.5`, anti-buntu lompat setelah 3 s; sudut sendiri dijaga `ownCornerMargin: 2.5` dengan retret `cornerRetreat: 2.8` | Menghindari tendangan udara lengan yang overshoot, rebound jauh dikejar ke sudut, dan pinball/own-goal di pojok belakang papan sendiri |
+| 2026-12-17 | Kesulitan: easy `0.95 / 0.3 s / 0.2`, normal `1.0 / 0.18 s / 0.12`, hard `1.03 / 0.06 s / 0.02` (kecepatan, reaksi, probabilitas salah langkah) | Easy tetap bisa mencetak gol dalam 60 s; hard lebih sigap tanpa melampaui kecepatan normal |
+| 2026-12-17 | Harness `scripts/ai-headless.mjs` memarkir dummy tim A di `world.width - 1.5` dan reset anti-stuck hanya mereset bola/ring/antrean seperti `Game.resetJumpBall` | Dummy A di spawn 12.5 memblokir/menghalau tendangan B dan mencetak counter-goal sehingga bukan uji bot yang valid; reset harness harus mencerminkan game |
 
 (Agent: tambahkan baris baru setiap membuat keputusan penting.)
 

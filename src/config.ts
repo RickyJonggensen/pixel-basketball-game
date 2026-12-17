@@ -5,33 +5,18 @@
 export type TeamId = 'a' | 'b';
 
 /**
- * Setengah-lebar goyangan arah tembakan (derajat) pada jarak dekat dan jauh.
- * Dipakai kurva smoothstep di CONFIG.shotSpread; fisika tetap menentukan masuk.
- */
-export const SHOT_SPREAD_NEAR = 4.6;
-export const SHOT_SPREAD_FAR = 13.5;
-
-/**
- * Rentang kecepatan lemparan dari charge 0..1 (m/s).
- * Charge penuh di dekat ring harus bisa melambung sampai batas atas layar,
- * sedangkan dari tengah lapangan tetap cukup jauh untuk mencapai ring lawan.
- */
-export const SHOT_POWER_MIN = 8.0;
-export const SHOT_POWER_MAX = 19.5;
-
-/**
  * Sensor skor sengaja lebih lebar dari lubang ring agar bola yang masuk
  * "nyaris" tetap dihitung. Diskala terhadap radius lubang (setengah jarak
  * antar tiang).
  */
-export const RIM_SENSOR_WIDTH_SCALE = 1.4;
+export const RIM_SENSOR_WIDTH_SCALE = 1.5;
 
 /**
  * Magnet ring: bola yang sedang turun dalam radius ini ditarik halus ke
  * pusat lubang. Bukan jaminan masuk; bola masih bisa memantul keluar.
  */
-export const RIM_MAGNET_RADIUS = 1.5;
-export const RIM_MAGNET_STRENGTH = 30;
+export const RIM_MAGNET_RADIUS = 3.2;
+export const RIM_MAGNET_STRENGTH = 42;
 
 /** Restitusi rendah: bola lebih sering "nyangkut/muter" lalu jatuh. */
 export const RIM_RESTITUTION = 0.35;
@@ -40,9 +25,8 @@ export const BACKBOARD_RESTITUTION = 0.5;
 /** Diameter bola ~0.72 dari celah dalam lubang ring (0.73 m vs 1.02 m). */
 export const BALL_RADIUS_PX = 11;
 
-/** Bot wajib sudah melepas tembakan dalam waktu ini saat memegang bola. */
+/** Batas atas kecepatan bola agar tidak tembus dinding. */
 export const BALL_MAX_SPEED = 35;
-export const AI_SHOT_CLOCK = 2.5;
 
 export const CONFIG = {
   canvas: {
@@ -62,82 +46,70 @@ export const CONFIG = {
     maxFrameDelta: 0.25,
     maxStepsPerFrame: 10,
   },
-  /** Penalti akurasi tembakan berbasis jarak (berlaku untuk pemain dan bot). */
-  shotSpread: {
-    nearDeg: SHOT_SPREAD_NEAR,
-    farDeg: SHOT_SPREAD_FAR,
-    /** Kurva halus: spread minimum di curveStart, maksimum di curveEnd (meter). */
-    curveStart: 4.0,
-    curveEnd: 22.0,
-    /** Goyangan tenaga (fraksi kecepatan) per derajat goyangan arah. */
-    powerPerDeg: 0.017,
-    /** Batas atas agar tembakan jauh tetap mungkin masuk (bukan 0%). */
-    maxDeg: 10,
-    maxPower: 0.18,
-    /** Charge tinggi mengurangi goyangan (tembakan penuh tetap layak). */
-    fullChargeStart: 0.6,
-    fullChargeScale: 0.7,
-    /** Pengali goyangan dari keadaan fisik gerak yang sudah ada. */
-    runFactor: 1.6,
-    airFactor: 1.35,
-    pushedFactor: 2.0,
-    /** Kecepatan horizontal (m/s) yang dianggap dorongan keras. */
-    pushSpeed: 6.0,
-    /** Bot: kesulitan hanya mengubah besar goyangan. */
-    difficultyScale: {
-      easy: 1.7,
-      normal: 1.0,
-      hard: 0.5,
-    },
-  },
   ai: {
-    /** Rentang tembakan fleksibel; tidak ada batas jarak yang memblokir. */
-    shootMinDistance: 1.6,
-    /** Target charge dihitung dari lintasan, lalu dibatasi rentang ini. */
-    shootMinCharge: 0.05,
-    shootMaxCharge: 1,
-    /** Cegah grab/release berulang pada tick setelah tembakan. */
-    shootCooldown: 1.0,
-    /** Shot clock: pelepasan tembakan wajib terjadi dalam waktu ini (detik). */
-    shotClock: AI_SHOT_CLOCK,
-    /** Jeda singkat memegang bola sebelum tembakan normal (bukan desperation). */
-    shotSetupTime: 0.5,
-    /** Jarak torso ideal (meter) untuk tembakan normal; di luar ini tetap
-     *  boleh menembak lewat shot clock, hanya akurasi yang turun. */
-    idealMinDistance: 2.5,
-    idealMaxDistance: 12.5,
-    /** Torso berhenti di jarak ini dari ring lawan saat ATTACK. */
-    attackHoldDistance: 3.5,
-    /** Toleransi vertikal untuk mendeteksi lawan menghalangi jalur ke ring. */
-    contestedLineToleranceY: 2.5,
-    /** Kecepatan dorongan (m/s) yang membuat bot langsung menembak. */
-    pushShotSpeed: 6.0,
-    /** Perpindahan mendadak (meter) dari titik pegang awal yang dianggap
-     *  "terdorong jauh" sehingga bot langsung melepas lob. */
-    pushDistanceDelta: 3.0,
-    /** Tambahan charge untuk lob tinggi saat terhalang/terdorong. */
-    lobChargeBonus: 0.25,
-    /** Saat terlalu dekat ring: mundur sedikit dan/atau lompat sambil menembak. */
-    tooCloseBackoff: 1.2,
-    tooCloseJumpChance: 0.5,
+    /** State machine disederhanakan: CHASE_BALL, POSITION, ATTACK, RECOVER. */
     easy: {
-      reactionTime: 0.35,
-      repositionSpeed: 3.2,
-      mistakeChance: 0.25,
-      reachRadius: 2.2,
+      moveSpeedScale: 0.95,
+      reactionTime: 0.3,
+      mistakeProbability: 0.2,
+      jumpProbability: 0.35,
+      attackDistance: 3.0,
+      positionDistance: 3.0,
     },
     normal: {
-      reactionTime: 0.2,
-      repositionSpeed: 4.2,
-      mistakeChance: 0.1,
-      reachRadius: 2.5,
+      moveSpeedScale: 1.0,
+      reactionTime: 0.18,
+      mistakeProbability: 0.12,
+      jumpProbability: 0.65,
+      attackDistance: 3.2,
+      positionDistance: 3.0,
     },
     hard: {
-      reactionTime: 0.08,
-      repositionSpeed: 4.8,
-      mistakeChance: 0.02,
-      reachRadius: 2.8,
+      moveSpeedScale: 1.03,
+      reactionTime: 0.06,
+      mistakeProbability: 0.02,
+      jumpProbability: 0.85,
+      attackDistance: 3.5,
+      positionDistance: 3.0,
     },
+    /** Tuning bersama untuk pergerakan dan keputusan AI. */
+    tuning: {
+      mistakeResetMin: 0.5,
+      mistakeResetMax: 1.5,
+      mistakeOffset: 1.2,
+      moveDeadzone: 0.15,
+      sideTolerance: 0.25,
+      attackRunAhead: 2.5,
+      approachOffset: 1.5,
+      /** Jarak ideal titik kontak dari ring lawan (dx tembakan midfield). */
+      idealContactDistance: 13.3,
+      /** Bola lebih dekat ke ring lawan dari titik ideal sebesar ini -> bot menunggu di zona ideal. */
+      campMargin: 2.5,
+      /** Titik tunggu bot saat camp: idealX digeser menjauh dari ring agar bola rebound melintas di depan bot. */
+      campWaitOffset: 3.5,
+      /** Jarak aman bot dari bola saat menunggu bola turun (di sisi belakang bola). */
+      highBallWaitOffset: 5.0,
+      jumpCooldown: 0.5,
+      clearJumpDistance: 1.8,
+      lowBallMaxHeight: 1.5,
+      /** Ketinggian energi bola (y + vy^2/2g) di atas ini: bot menunggu di sisi lapangan. */
+      attackBallHeight: 1.2,
+      /** Batas aman targetX AI dari dinding (m). */
+      targetMinX: 0.8,
+      /** Tanpa kick selama ini (s) + dekat bola = lompat untuk memecah kebuntuan. */
+      noKickJumpTime: 3.0,
+      /** Jarak maksimum bola untuk lompatan anti-buntu. */
+      stuckKickDistance: 2.5,
+      positionTriggerScale: 2.0,
+      /** Bot tidak mengejar melewati garis aman ini di depan ring sendiri. */
+      ownCornerMargin: 2.5,
+      /** Jarak retreat dari bola di pojok belakang papan sendiri (> stuckClearRadius). */
+      cornerRetreat: 2.8,
+    },
+    /** Anti-stuck watchdog */
+    stuckCheckInterval: 1.0,
+    stuckDistanceThreshold: 0.4,
+    stuckRecoverDuration: 0.8,
   },
   world: {
     width: 32, // 960 / 30
@@ -257,7 +229,7 @@ export const CONFIG = {
       kd: 4,
       maxTorque: 20,
     },
-    /** Aksi lengan / lempar (BLUEPRINT 6.4 + 7.3). */
+    /** Aksi lengan (BLUEPRINT 6.4): ayun otomatis ke arah bola saat dekat. */
     arm: {
       shoulderMotorSpeed: 12,
       elbowMotorSpeed: 9,
@@ -265,30 +237,8 @@ export const CONFIG = {
       elbowMaxTorque: 420,
       aimServoKp: 18,
       elbowBendDeg: 10,
-      /** Jarak maksimum bola ke tangan untuk bisa diambil. */
-      grabRadius: 2.4,
-      /** Titik pegang bola relatif torso (meter, arah menghadap). */
-      holdOffsetX: 1.3,
-      holdOffsetY: 0.4,
-      holdStiffness: 18,
-      holdMaxSpeed: 18,
-      holdAngularDamping: 0.9,
-      /** Menahan arm lebih lama = lemparan lebih kuat (dibatasi). */
-      chargeMaxTime: 0.7,
-      /** Batas maksimum charge AI sebelum tembakan dipaksa lepas. */
-      aiMaxChargeTime: 1.0,
-      /** Kekuatan lemparan absolut dari charge 0..1 (bukan clamp ke lintasan). */
-      shotPowerMin: SHOT_POWER_MIN,
-      shotPowerMax: SHOT_POWER_MAX,
-      /** Sudut masuk bola ke ring (derajat, di bawah horizontal). */
-      entryAngleDeg: 60,
-      throwSpin: -14,
-      /** Bola tidak menabrak karakter sesaat setelah dilepas (hindari limb). */
-      throwClearTime: 0.6,
-      /** 0 = mati, 1 = koreksi penuh ke ring lawan. */
-      assistEnabled: true,
-      /** Fraksi goyangan yang dikoreksi aim assist (0..1). */
-      assistRecovery: 0.55,
+      /** Jarak torso ke bola agar lengan mulai berayun otomatis (meter). */
+      autoSwingRadius: 5,
     },
   },
   ball: {
@@ -362,8 +312,59 @@ export const CONFIG = {
     otPileRadius: 1.8,
     scoreNormal: 2,
     scoreLong: 3,
-    /** Jarak lempar minimal (meter) untuk 3 poin. */
+    /** Jarak tendang minimal (meter) untuk 3 poin. */
     threePointDistance: 7.5,
+  },
+  /**
+   * Mekanik tendang otomatis berbasis kecepatan (menggantikan charge & genggam).
+   * Saat bola menyentuh bagian tubuh pemain, kecepatan bola mengikuti
+   * HIT_BASE_SPEED + HIT_SPEED_GAIN * |vx pemain| lalu sudut elevasi
+   * diinterpolasi dari lambat ke cepat; arah dibias ke ring lawan.
+   */
+  hit: {
+    /** Kecepatan dasar (m/s), tetap ada meski pemain diam. */
+    baseSpeed: 15.16,
+    /** Tambahan kecepatan per kecepatan horizontal pemain (m/s). */
+    speedGain: 0.2,
+    /** Elevasi (derajat) saat lari lambat. */
+    angleSlowMin: 55,
+    angleSlowMax: 58,
+    /** Elevasi (derajat) saat lari cepat. */
+    angleFastMin: 60,
+    angleFastMax: 63,
+    /** Bias arah horizontal ke ring lawan (0 = normal kontak, 1 = selalu ke ring). */
+    hoopBias: 0.6,
+    /** Jitter acak elevasi (derajat). */
+    jitterDeg: 0.3,
+    /** Jarak bola didorong keluar dari titik kontak saat ditendang (m),
+     * agar impuls solver tidak mendeviasikan lintasan tendangan. */
+    kickSeparation: 0.08,
+    /** Bola kebal tabrakan karakter sesaat setelah ditendang agar tidak memantul ke tubuh penendang. */
+    kickImmunityTime: 0.4,
+    /** Bonus elevasi (derajat) jika pemain di udara saat kena bola. */
+    airBonusDeg: 2.0,
+    /** Batas aman elevasi (derajat). */
+    minElevationDeg: 5,
+    maxElevationDeg: 85,
+    /** Putaran visual bola saat ditendang (rad/s). */
+    spin: 14,
+    /** Cooldown seragam untuk semua pemain (detik). */
+    cooldownPerPlayer: 0.25,
+    /** Pengali max speed pemain untuk skala penuh sudut lambat -> cepat. */
+    speedScalingMax: 1.5,
+    /** Kekuatan per bagian tubuh (lengan/kaki full power, torso/kepala lebih lemah). */
+    bodyPower: {
+      upperArmL: 1.0,
+      upperArmR: 1.0,
+      lowerArmL: 1.0,
+      lowerArmR: 1.0,
+      upperLegL: 1.0,
+      upperLegR: 1.0,
+      lowerLegL: 1.0,
+      lowerLegR: 1.0,
+      torso: 0.7,
+      head: 0.7,
+    },
   },
   render: {
     background: '#0b0e14',
@@ -392,8 +393,7 @@ export const CONFIG = {
     scoreBlue: '#3d86ff',
     scoreRed: '#ff4b47',
     timer: '#e6edf3',
-    chargeBack: 'rgba(5, 7, 12, 0.7)',
-    chargeFill: '#ffd23f',
+    accent: '#ffd23f',
     sensorDebug: 'rgba(255, 255, 255, 0.18)',
   },
 } as const;

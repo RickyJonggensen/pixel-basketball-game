@@ -107,7 +107,7 @@ function drawMenuOverlay(
   ctx.textBaseline = 'middle';
 
   ctx.font = CONFIG.render.overlayTitleFont;
-  ctx.fillStyle = CONFIG.render.chargeFill;
+  ctx.fillStyle = CONFIG.render.accent;
   ctx.fillText('RAGDOLL HOOPS', width / 2, height * 0.24);
 
   ctx.font = CONFIG.render.overlayFont;
@@ -145,7 +145,7 @@ function drawMenuOverlay(
     ctx.stroke();
 
     ctx.font = CONFIG.render.titleFont;
-    ctx.fillStyle = CONFIG.render.chargeFill;
+    ctx.fillStyle = CONFIG.render.accent;
     ctx.fillText(diffText, width / 2, diffY + boxH / 2);
   }
 
@@ -154,7 +154,7 @@ function drawMenuOverlay(
   ctx.fillText('Use Arrow Keys / Click boxes to change Mode & Difficulty', width / 2, height * 0.68);
 
   ctx.font = 'bold 16px monospace';
-  ctx.fillStyle = CONFIG.render.chargeFill;
+  ctx.fillStyle = CONFIG.render.accent;
   ctx.fillText('Press Enter or Space to START', width / 2, height * 0.77);
 }
 
@@ -168,7 +168,7 @@ function drawCountdownOverlay(
   ctx.textBaseline = 'middle';
 
   ctx.font = 'bold 72px monospace';
-  ctx.fillStyle = CONFIG.render.chargeFill;
+  ctx.fillStyle = CONFIG.render.accent;
   ctx.fillText(String(data.countdownValue), width / 2, height / 2);
 }
 
@@ -225,7 +225,7 @@ function drawScoreboard(
   );
 
   ctx.font = CONFIG.render.hudScoreFont;
-  ctx.fillStyle = data.state === 'golden' ? CONFIG.render.chargeFill : CONFIG.render.timer;
+  ctx.fillStyle = data.state === 'golden' ? CONFIG.render.accent : CONFIG.render.timer;
   ctx.fillText(
     data.state === 'golden' ? `OT ${formatTime(data.otTimeLeft)}` : formatTime(data.timeLeft),
     timerX + timerWidth / 2,
@@ -250,7 +250,7 @@ function drawBanner(
   } else if (data.state === 'golden') {
     title = 'GOLDEN BASKET';
     subtitle = `First score wins · ${formatTime(data.otTimeLeft)} left`;
-    color = CONFIG.render.chargeFill;
+    color = CONFIG.render.accent;
   }
 
   if (!title) return;
@@ -295,15 +295,15 @@ function drawControls(
   ctx.fillStyle = CONFIG.render.textMuted;
 
   ctx.textAlign = 'left';
-  ctx.fillText('P1  A / D move   W jump   S / Space arm', margin, height - margin);
+  ctx.fillText('P1  A / D move   W jump', margin, height - margin);
 
   ctx.textAlign = 'right';
-  const p2Text = mode === 'vs_ai' ? 'CPU (AI Active)' : 'P2  Left / Right move   Up jump   Down / Enter arm';
+  const p2Text = mode === 'vs_ai' ? 'CPU (AI Active)' : 'P2  Left / Right move   Up jump';
   ctx.fillText(p2Text, width - margin, height - margin);
 
   ctx.textAlign = 'center';
   ctx.fillText(
-    'Hold ARM near the ball to grab and charge - release to shoot    R menu/restart',
+    'Run into the ball to kick automatically - faster running hits harder    R menu/restart',
     width / 2,
     margin + 76,
   );
@@ -332,7 +332,7 @@ function drawResultOverlay(
     ctx.fillText(`${teamName(data.winner)} WINS!`, width / 2, height * 0.5);
   } else {
     ctx.font = CONFIG.render.bannerFont;
-    ctx.fillStyle = CONFIG.render.chargeFill;
+    ctx.fillStyle = CONFIG.render.accent;
     ctx.fillText('DRAW', width / 2, height * 0.5);
 
     ctx.font = CONFIG.render.overlayFont;

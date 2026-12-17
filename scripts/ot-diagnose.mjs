@@ -73,12 +73,11 @@ try {
       { x: 16.4, y: 1.5 },
     ];
     const samples = [
-      ['held ball', { ballHeld: true, ballSpeed: 0, ball: { x: 16, y: 1 }, torsos: torsosPile }],
-      ['still ball', { ballHeld: false, ballSpeed: 0.1, ball: { x: 16, y: 1 }, torsos: torsosFar }],
-      ['moving ball', { ballHeld: false, ballSpeed: 5, ball: { x: 16, y: 1 }, torsos: torsosFar }],
-      ['player+ball pile', { ballHeld: false, ballSpeed: 0.1, ball: { x: 16, y: 1.2 }, torsos: torsosPile }],
+      ['still ball', { ballSpeed: 0.1, ball: { x: 16, y: 1 }, torsos: torsosFar }],
+      ['moving ball', { ballSpeed: 5, ball: { x: 16, y: 1 }, torsos: torsosFar }],
+      ['player+ball pile', { ballSpeed: 0.1, ball: { x: 16, y: 1.2 }, torsos: torsosPile }],
     ];
-    const expected = [null, 'still', null, 'pile'];
+    const expected = ['still', null, 'pile'];
     let ok = true;
     console.log('[S] Overtime anti-stuck classifier');
     samples.forEach(([label, sample], index) => {

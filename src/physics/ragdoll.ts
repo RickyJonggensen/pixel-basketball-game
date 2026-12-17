@@ -53,6 +53,7 @@ export interface RagdollOptions {
   /** groupIndex negatif per tim: self-collision off, beda tim tetap tabrakan. */
   groupIndex: number;
   palette: RagdollPalette;
+  teamId?: string;
 }
 
 /**
@@ -71,6 +72,7 @@ export class Ragdoll {
   private readonly footBodies: readonly Body[];
   private readonly initialState: readonly { x: number; y: number; angle: number }[];
   private readonly groupIndex: number;
+  private readonly teamId: string;
 
   constructor(
     private readonly world: World,
@@ -79,6 +81,7 @@ export class Ragdoll {
     const P = CONFIG.ragdoll;
     const palette = options.palette;
     this.groupIndex = options.groupIndex;
+    this.teamId = options.teamId ?? 'unknown';
     const ppm = CONFIG.physics.pxPerMeter;
     const sizes = P.partSizesPx;
 
@@ -301,6 +304,13 @@ export class Ragdoll {
       filterCategoryBits: CONFIG.collision.categoryCharacter,
       filterMaskBits: CONFIG.collision.allCategories,
       filterGroupIndex: this.groupIndex,
+    });
+
+    // Tag body untuk mekanik tendang otomatis (teamId & partName).
+    body.setUserData({
+      kind: 'character',
+      part: name,
+      team: this.teamId,
     });
 
     return { name, body, color };
